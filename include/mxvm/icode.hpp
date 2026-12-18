@@ -6,6 +6,7 @@
 #ifndef ICODE_HPP_
 #define ICODE_HPP_
 
+#include "mxvm/exports.hpp"
 #include "mxvm/instruct.hpp"
 #include "mxvm/parser.hpp"
 #include "scanner/exception.hpp"
@@ -108,7 +109,7 @@ namespace mxvm {
         void *handle = nullptr;  ///< dlopen handle
         std::string mod_name;    ///< module name
         std::string fname;       ///< function symbol name
-        static std::unordered_map<std::string, void *> handles; ///< cached library handles
+        static MXVM_DATA_API std::unordered_map<std::string, void *> handles; ///< cached library handles
     };
 
     /**
@@ -194,11 +195,11 @@ namespace mxvm {
         std::unordered_map<std::string, std::pair<uint64_t, bool>> labels; ///< label -> (address, is_function)
         std::vector<ExternalFunction> external;                      ///< declared external function imports
         std::unordered_map<std::string, RuntimeFunction> external_functions; ///< resolved runtime function bindings
-        static Base *base;                                           ///< pointer to the main program base
-        static std::string root_name;
-        static std::vector<std::string> filenames;
-        static std::unordered_map<std::string, Variable> allocated;  ///< heap-allocated variables
-        static std::unordered_map<std::string, Program *> object_map; ///< object name -> Program mapping
+        static MXVM_DATA_API Base *base;                                           ///< pointer to the main program base
+        static MXVM_DATA_API std::string root_name;
+        static MXVM_DATA_API std::vector<std::string> filenames;
+        static MXVM_DATA_API std::unordered_map<std::string, Variable> allocated;  ///< heap-allocated variables
+        static MXVM_DATA_API std::unordered_map<std::string, Program *> object_map; ///< object name -> Program mapping
         std::string assembly_code;                                   ///< generated assembly output for objects
     };
 
@@ -399,6 +400,8 @@ namespace mxvm {
         size_t pc;             ///< program counter
         bool running;          ///< interpreter running flag
         int exitCode = 0;
+        std::unordered_map<std::string, size_t> exec_label_targets;
+        std::unordered_map<std::string, Variable *> exec_variable_cache;
         bool zero_flag = false;    ///< comparison zero flag
         bool less_flag = false;    ///< comparison less-than flag
         bool greater_flag = false; ///< comparison greater-than flag
@@ -632,6 +635,9 @@ namespace mxvm {
 
         std::unordered_map<std::string, std::string> x64_reg_vars;   ///< Win64 variable-to-register mapping
         std::vector<std::string> x64_reg_save_order;
+        unsigned x64_sp_mod16 = 0;
+        size_t x64_call_area_size = 0;
+        bool x64_call_area_reserved = false;
 
         /** @brief Analyze variable usage and assign Win64 callee-saved registers
          * @param uses_std_module true if the program uses the std module (affects register choices)
@@ -649,6 +655,8 @@ namespace mxvm {
 
         /** @brief Restore callee-saved registers at function epilogue */
         void x64_emitRestoreRegs(std::ostream &out);
+        size_t x64_computeMaxCallArea() const;
+        void x64_emitCallArea(std::ostream &out);
 
         /** @brief Store a register value into a variable (register-allocated or memory)
          * @param out Assembly output stream
@@ -676,6 +684,10 @@ namespace mxvm {
         /** @{ */
         std::unordered_map<std::string, std::string> sysv_reg_vars;  ///< SysV variable-to-register mapping
         std::vector<std::string> sysv_reg_save_order;
+        unsigned sysv_sp_mod16 = 0;
+
+        /** @brief Emit a platform-aware aligned call sequence. */
+        void sysv_emitAlignedCall(std::ostream &out, const std::string &symbol);
 
         /** @brief Analyze variable usage and assign System V callee-saved registers
          * @param uses_std_module true if the program uses the std module

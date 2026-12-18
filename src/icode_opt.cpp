@@ -4,9 +4,11 @@
  * @author Jared Bruni
  */
 #include "mxvm/icode.hpp"
+#include <cctype>
 #include <regex>
 #include <sstream>
 #include <string>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -33,6 +35,235 @@ namespace mxvm {
     static bool is_label(const std::string &line) {
         static const std::regex re_label(R"(^\s*(?:[A-Za-z_.$][\w.$]*|\d+)\s*:)");
         return std::regex_search(line, re_label);
+    }
+
+    static bool parse_branch(const std::string &line, std::string &opcode,
+                             std::string &target) {
+        static const std::regex re_branch(
+            R"(^\s*(j[a-z]+)\s+([A-Za-z_.$][\w.$]*)\s*(?:[#;].*)?$)",
+            std::regex::icase);
+        std::smatch match;
+        if (!std::regex_match(line, match, re_branch))
+            return false;
+        opcode = match[1].str();
+        target = match[2].str();
+        return true;
+    }
+
+    static bool parse_label(const std::string &line, std::string &label) {
+        static const std::regex re_label(
+            R"(^\s*([A-Za-z_.$][\w.$]*)\s*:\s*$)");
+        std::smatch match;
+        if (!std::regex_match(line, match, re_label))
+            return false;
+        label = match[1].str();
+        return true;
+    }
+
+    static bool is_unconditional_jump(const std::string &line, std::string &target) {
+        std::string opcode;
+        if (!parse_branch(line, opcode, target))
+            return false;
+        return opcode.size() == 3 &&
+               (opcode[0] == 'j' || opcode[0] == 'J') &&
+               (opcode[1] == 'm' || opcode[1] == 'M') &&
+               (opcode[2] == 'p' || opcode[2] == 'P');
+    }
+
+    static std::string invert_conditional_jump(const std::string &opcode) {
+        std::string lower;
+        lower.reserve(opcode.size());
+        for (const char c : opcode)
+            lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+
+        if (lower == "je" || lower == "jz")
+            return "jne";
+        if (lower == "jne" || lower == "jnz")
+            return "je";
+        if (lower == "jg")
+            return "jle";
+        if (lower == "jle")
+            return "jg";
+        if (lower == "jge")
+            return "jl";
+        if (lower == "jl")
+            return "jge";
+        if (lower == "ja")
+            return "jbe";
+        if (lower == "jbe")
+            return "ja";
+        if (lower == "jae")
+            return "jb";
+        if (lower == "jb")
+            return "jae";
+        if (lower == "jo")
+            return "jno";
+        if (lower == "jno")
+            return "jo";
+        if (lower == "js")
+            return "jns";
+        if (lower == "jns")
+            return "js";
+        if (lower == "jp" || lower == "jpe")
+            return "jnp";
+        if (lower == "jnp" || lower == "jpo")
+            return "jp";
+        if (lower == "jc")
+            return "jnc";
+        if (lower == "jnc")
+            return "jc";
+        return {};
+    }
+
+    static bool is_ignorable_assembly_line(const std::string &line) {
+        const auto first = line.find_first_not_of(" \t\r");
+        return first == std::string::npos || line[first] == '#';
+    }
+
+    static bool is_assembly_directive(const std::string &line) {
+        const auto first = line.find_first_not_of(" \t\r");
+        return first != std::string::npos && line[first] == '.';
+    }
+
+    // Thread the short jump chains emitted by structured-control-flow lowering
+    // and remove branches whose target is already the next label.  This pass is
+    // deliberately local: it does not make alias or register-liveness claims.
+    static std::vector<std::string> simplify_control_flow(const std::vector<std::string> &lines) {
+        std::unordered_map<std::string, size_t> labels;
+        for (size_t i = 0; i < lines.size(); ++i) {
+            std::string label;
+            if (parse_label(lines[i], label))
+                labels.emplace(std::move(label), i);
+        }
+
+        auto next_code_line = [&](size_t index) {
+            ++index;
+            while (index < lines.size() && is_ignorable_assembly_line(lines[index]))
+                ++index;
+            return index;
+        };
+
+        std::unordered_map<std::string, std::string> label_aliases;
+        for (const auto &[label, index] : labels) {
+            if (label.size() < 2 || label.front() != '.')
+                continue;
+            const size_t next = next_code_line(index);
+            if (next >= lines.size())
+                continue;
+            std::string nextLabel;
+            if (parse_label(lines[next], nextLabel) && nextLabel != label)
+                label_aliases.emplace(label, std::move(nextLabel));
+        }
+
+        auto resolve_jump_target = [&](std::string target) {
+            std::unordered_set<std::string> visited;
+            for (;;) {
+                if (!visited.insert(target).second)
+                    break;
+                const auto alias = label_aliases.find(target);
+                if (alias != label_aliases.end()) {
+                    target = alias->second;
+                    continue;
+                }
+                const auto label = labels.find(target);
+                if (label == labels.end())
+                    break;
+                const size_t next = next_code_line(label->second);
+                if (next >= lines.size())
+                    break;
+                std::string chained;
+                if (!is_unconditional_jump(lines[next], chained))
+                    break;
+                target = std::move(chained);
+            }
+            return target;
+        };
+
+        std::unordered_set<std::string> referenced_labels;
+        for (const auto &line : lines) {
+            std::string opcode;
+            std::string target;
+            if (parse_branch(line, opcode, target))
+                referenced_labels.insert(resolve_jump_target(std::move(target)));
+        }
+
+        std::vector<std::string> simplified;
+        simplified.reserve(lines.size());
+        bool unreachable = false;
+        for (size_t i = 0; i < lines.size(); ++i) {
+            std::string label;
+            if (parse_label(lines[i], label)) {
+                unreachable = false;
+                if (label_aliases.find(label) != label_aliases.end() ||
+                    (label.size() > 1 && label.front() == '.' &&
+                     referenced_labels.find(label) == referenced_labels.end()))
+                    continue;
+                simplified.push_back(lines[i]);
+                continue;
+            }
+
+            if (unreachable) {
+                // Keep assembler metadata intact, but discard instructions in
+                // the dead fall-through path until the next basic block.
+                if (is_ignorable_assembly_line(lines[i]) ||
+                    is_assembly_directive(lines[i])) {
+                    simplified.push_back(lines[i]);
+                }
+                continue;
+            }
+
+            std::string opcode;
+            std::string target;
+            if (!parse_branch(lines[i], opcode, target)) {
+                simplified.push_back(lines[i]);
+                continue;
+            }
+
+            const std::string resolved = resolve_jump_target(target);
+            const size_t next = next_code_line(i);
+
+            if (next < lines.size() &&
+                invert_conditional_jump(opcode).size() > 0) {
+                std::string fallthrough;
+                if (is_unconditional_jump(lines[next], fallthrough)) {
+                    const size_t landing = next_code_line(next);
+                    std::string landingLabel;
+                    if (landing < lines.size() && parse_label(lines[landing], landingLabel) &&
+                        resolved == landingLabel) {
+                        const std::string inverted = invert_conditional_jump(opcode);
+                        simplified.push_back("\t" + inverted + " " +
+                                             resolve_jump_target(std::move(fallthrough)));
+                        i = next;
+                        continue;
+                    }
+                }
+            }
+
+            std::string nextLabel;
+            const bool targets_next_label =
+                next < lines.size() && parse_label(lines[next], nextLabel) &&
+                resolved == nextLabel;
+            if (targets_next_label)
+                continue;
+
+            if (resolved != target) {
+                const auto comment = lines[i].find_first_of("#;");
+                const std::string suffix = comment == std::string::npos
+                    ? std::string{}
+                    : lines[i].substr(comment);
+                simplified.push_back("\t" + opcode + " " + resolved + suffix);
+            } else {
+                simplified.push_back(lines[i]);
+            }
+
+            if (opcode.size() == 3 &&
+                (opcode[0] == 'j' || opcode[0] == 'J') &&
+                (opcode[1] == 'm' || opcode[1] == 'M') &&
+                (opcode[2] == 'p' || opcode[2] == 'P')) {
+                unreachable = true;
+            }
+        }
+        return simplified;
     }
 
     static std::vector<std::string> opt_core_lines(const std::vector<std::string> &lines) {
@@ -122,6 +353,13 @@ namespace mxvm {
                 if (std::regex_match(line, m, re_reg_to_mem)) {
                     const std::string reg = m[1].str();
                     const std::string mem = m[2].str();
+
+                    const auto previous = mem_contents.find(mem);
+                    if (previous != mem_contents.end() && previous->second.valid &&
+                        previous->second.location == reg) {
+                        continue;
+                    }
+
                     mem_contents[mem] = {reg, true};
                     out.push_back(line);
                     continue;
@@ -135,6 +373,15 @@ namespace mxvm {
                     const std::string dst = m[2].str();
                     if (src == dst)
                         continue;
+
+                    const auto src_value = reg_contents.find(src);
+                    const auto dst_value = reg_contents.find(dst);
+                    if (src_value != reg_contents.end() &&
+                        dst_value != reg_contents.end() &&
+                        src_value->second.valid && dst_value->second.valid &&
+                        src_value->second.location == dst_value->second.location) {
+                        continue;
+                    }
 
                     clobber_reg(dst);
 
@@ -269,6 +516,13 @@ namespace mxvm {
                 if (std::regex_match(line, m, re_reg_to_mem)) {
                     const std::string reg = m[1].str();
                     const std::string mem = m[2].str();
+
+                    const auto previous = mem_contents.find(mem);
+                    if (previous != mem_contents.end() && previous->second.valid &&
+                        previous->second.location == reg) {
+                        continue;
+                    }
+
                     mem_contents[mem] = {reg, true};
                     out.push_back(line);
                     continue;
@@ -282,6 +536,15 @@ namespace mxvm {
                     const std::string dst = m[2].str();
                     if (src == dst)
                         continue;
+
+                    const auto src_value = reg_contents.find(src);
+                    const auto dst_value = reg_contents.find(dst);
+                    if (src_value != reg_contents.end() &&
+                        dst_value != reg_contents.end() &&
+                        src_value->second.valid && dst_value->second.valid &&
+                        src_value->second.location == dst_value->second.location) {
+                        continue;
+                    }
 
                     clobber_reg(dst);
 
@@ -480,6 +743,31 @@ namespace mxvm {
                         continue;
                     }
                 }
+
+                if ((a_is_add && b_is_add) || (a_is_sub && b_is_sub)) {
+                    unsigned long long ia = parse_imm(ma[1].str());
+                    unsigned long long ib = parse_imm(mb[1].str());
+                    if (ia <= std::numeric_limits<unsigned long long>::max() - ib) {
+                        const auto total = ia + ib;
+
+                        if ((i + 2) < lines.size()) {
+                            std::smatch mc;
+                            const std::string &c = lines[i + 2];
+                            const bool c_is_add = std::regex_match(c, mc, add_rx);
+                            const bool c_is_sub = !c_is_add && std::regex_match(c, mc, sub_rx);
+                            if (((a_is_add && c_is_sub) || (a_is_sub && c_is_add)) &&
+                                parse_imm(mc[1].str()) == total) {
+                                i += 3;
+                                continue;
+                            }
+                        }
+
+                        out.push_back("\t" + std::string(a_is_add ? "addq" : "subq") +
+                                      " $" + std::to_string(total) + ", %rsp");
+                        i += 2;
+                        continue;
+                    }
+                }
             }
 
             out.push_back(a);
@@ -504,10 +792,12 @@ namespace mxvm {
 
         if (platform_name == Platform::WINX64) {
             auto core = x64_opt_core_lines(lines);
+            core = simplify_control_flow(core);
             auto win = opt_x64_windows_lines(core);
             return join_lines(win);
         } else {
             auto core = opt_core_lines(lines);
+            core = simplify_control_flow(core);
             auto os = (platform_name == Platform::DARWIN) ? opt_darwin_lines(core)
                                                           : opt_linux_lines(core);
             return join_lines(os);
