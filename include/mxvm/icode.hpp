@@ -238,7 +238,8 @@ namespace mxvm {
               stack(std::move(other.stack)),
               result(std::move(other.result)),
               parent(other.parent),
-              platform(other.platform) {
+              platform(other.platform),
+              arm64_target(other.arm64_target) {
             other.pc = 0;
             other.running = false;
             other.exitCode = 0;
@@ -275,6 +276,7 @@ namespace mxvm {
                     var_pair.second.obj_name = name;
                 }
                 platform = other.platform;
+                arm64_target = other.arm64_target;
             }
             return *this;
         }
@@ -340,6 +342,8 @@ namespace mxvm {
         void setObject(bool obj);
         std::vector<std::unique_ptr<Program>> objects;
         bool object = false;
+         /** @brief Select the Darwin AArch64 backend instead of the x86-64 backend. */
+         bool arm64_target = false;
         /** @brief Validate all variable and label names against the Validator
          * @param v Validator reference
          * @return true if all names pass validation
@@ -585,6 +589,9 @@ namespace mxvm {
          */
         void x64_generateCode(const Platform &platform, bool obj, std::ostream &out);
 
+         /** @brief Generate Darwin AArch64 assembly for the MXVM instruction stream. */
+         void arm64_generateCode(const Platform &platform, bool obj, std::ostream &out);
+
         /** @brief Dispatch a single instruction to its Win64 code generator
          * @param out Assembly output stream
          * @param i Instruction to generate code for
@@ -647,8 +654,8 @@ namespace mxvm {
         /** @brief Write all register-allocated variables back to memory */
         void x64_emitFlushRegs(std::ostream &out);
 
-        /** @brief Reload register-allocated variables from memory */
-        void x64_emitReloadRegs(std::ostream &out);
+        /** @brief Reload register-allocated variables from memory or constants */
+        void x64_emitReloadRegs(std::ostream &out, bool initial_load = false);
 
         /** @brief Save callee-saved registers at function prologue */
         void x64_emitSaveRegs(std::ostream &out);
@@ -697,8 +704,8 @@ namespace mxvm {
         /** @brief Write all register-allocated variables back to memory */
         void sysv_emitFlushRegs(std::ostream &out);
 
-        /** @brief Reload register-allocated variables from memory */
-        void sysv_emitReloadRegs(std::ostream &out);
+        /** @brief Reload register-allocated variables from memory or constants */
+        void sysv_emitReloadRegs(std::ostream &out, bool initial_load = false);
 
         /** @brief Save callee-saved registers at function prologue */
         void sysv_emitSaveRegs(std::ostream &out);
