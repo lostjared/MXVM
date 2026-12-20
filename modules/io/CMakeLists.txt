@@ -42,20 +42,20 @@ endif()
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/io.mxvm ${CMAKE_CURRENT_BINARY_DIR}/io.mxvm COPYONLY)
 
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/io.mxvm
-    DESTINATION include/mxvm/modules/io
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/modules/io
     RENAME io.mxvm
 )
 
 set_target_properties(mxvm_io PROPERTIES
-    INSTALL_RPATH "${CMAKE_INSTALL_PREFIX}/lib/modules/io"
+    INSTALL_RPATH "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/modules/io"
 )
 
 install(TARGETS mxvm_io mxvm_io_static
-    LIBRARY DESTINATION lib/modules/io
-    ARCHIVE DESTINATION lib/modules/io
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/modules/io
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}/modules/io
 )
 if(WIN32)
     install(TARGETS mxvm_io
-        RUNTIME DESTINATION lib/modules/io
+        RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/modules/io
     )
 endif()

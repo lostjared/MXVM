@@ -10,16 +10,19 @@ target_include_directories(mxvmc
         ${CMAKE_CURRENT_SOURCE_DIR}/src/vm/include
 )
 target_link_libraries(mxvmc PUBLIC mxvm)
-if(WIN32)
-    target_compile_definitions(mxvmc PRIVATE
-        MXVM_MODULE_PATH="${CMAKE_INSTALL_PREFIX}/lib"
-        MXVM_MODULE_INCLUDE_PATH="${CMAKE_INSTALL_PREFIX}/include/mxvm/modules"
+target_compile_definitions(mxvmc PRIVATE
+    MXVM_MODULE_PATH="${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}"
+    MXVM_MODULE_INCLUDE_PATH="${CMAKE_INSTALL_PREFIX}/include/mxvm/modules"
+    MXVM_INSTALL_LIBDIR="${CMAKE_INSTALL_LIBDIR}"
+)
+include(GNUInstallDirs)
+if(APPLE)
+    set_target_properties(mxvmc PROPERTIES INSTALL_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
+else()
+    set_target_properties(mxvmc PROPERTIES
+        INSTALL_RPATH "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}"
     )
 endif()
-include(GNUInstallDirs)
-set_target_properties(mxvmc PROPERTIES
-    INSTALL_RPATH "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}"
-)
 install(TARGETS mxvmc
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )

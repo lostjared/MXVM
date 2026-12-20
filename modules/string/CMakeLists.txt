@@ -43,23 +43,23 @@ endif()
 
 
 set_target_properties(mxvm_string PROPERTIES
-    INSTALL_RPATH "${CMAKE_INSTALL_PREFIX}/lib/modules/string"
+    INSTALL_RPATH "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/modules/string"
 )
 
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/string.mxvm ${CMAKE_CURRENT_BINARY_DIR}/string.mxvm COPYONLY)
 
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/string.mxvm
-    DESTINATION include/mxvm/modules/string
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/modules/string
     RENAME string.mxvm
 )
 
 install(TARGETS mxvm_string mxvm_string_static
-    LIBRARY DESTINATION lib/modules/string
-    ARCHIVE DESTINATION lib/modules/string
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/modules/string
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}/modules/string
 )
 
 if(WIN32)
     install(TARGETS mxvm_string
-        RUNTIME DESTINATION lib/modules/string
+        RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/modules/string
     )
 endif()
