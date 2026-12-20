@@ -6,6 +6,8 @@
 #include "mxvm/icode.hpp"
 
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <unordered_map>
 #include <unordered_set>
@@ -909,7 +911,11 @@ namespace mxvm {
             out << "\tmovq $8, %r8\n";
         }
 
-        out << "\timulq %r8, %rax\n";
+        const int label = error_label_count++;
+        out << "\ttestq %r8, %r8\n\tjle .realloc_done_" << label << "\n";
+        out << "\ttestq %rax, %rax\n\tjs .realloc_done_" << label << "\n";
+        out << "\tjz .realloc_zero_" << label << "\n";
+        out << "\timulq %r8, %rax\n\tjo .realloc_done_" << label << "\n";
         out << "\tmovq %rax, %rdx\n"; // %rdx = new size (second arg)
 
         size_t total = x64_reserve_call_area(out, 0);
@@ -917,13 +923,15 @@ namespace mxvm {
         x64_release_call_area(out, total);
 
         out << "\ttest %rax, %rax\n";
-        out << "\tjz .realloc_failed_" << error_label_count << "\n";
+        out << "\tjz .realloc_done_" << label << "\n";
         x64_emitStoreVar(out, "%rax", i.op1);
-        out << "\tjmp .realloc_done_" << error_label_count << "\n";
-        out << ".realloc_failed_" << error_label_count << ":\n";
-        out << "\t# realloc failed, keep old pointer\n";
-        out << ".realloc_done_" << error_label_count << ":\n";
-        error_label_count++;
+        out << "\tjmp .realloc_done_" << label << "\n";
+        out << ".realloc_zero_" << label << ":\n";
+        total = x64_reserve_call_area(out, 0);
+        out << "\tcall free\n";
+        x64_release_call_area(out, total);
+        x64_emitStoreVarImm(out, "0", i.op1);
+        out << ".realloc_done_" << label << ":\n";
         v.var_value.owns = true;
         x64_emitReloadRegs(out);
     }
@@ -1380,6 +1388,7 @@ namespace mxvm {
         out << "\tje .over" << over_count << "\n";
         out << "\tsub $1, %rcx\n";
         out << "\tleaq " << getMangledName(i.op1) << "(%rip), %rax\n";
+        out << "\tcmpb $10, (%rax, %rcx, 1)\n\tjne .over" << over_count << "\n";
         out << "\tmovb $0, (%rax, %rcx, 1)\n";
         out << ".over" << over_count++ << ":\n";
     }
@@ -1425,8 +1434,15 @@ namespace mxvm {
                 out << "\tleaq " << getMangledName(i.op1) << "(%rip), %rax\n";
                 out << "\tpushq %rax\n";
                 x64_sp_mod16 ^= 8;
+            } else if (v.type == VarType::VAR_FLOAT) {
+                // x86-64 has no PUSH instruction for XMM registers. Store the
+                // double in an eight-byte stack slot so POP can restore it.
+                out << "\tmovsd " << getMangledName(i.op1) << "(%rip), %xmm0\n";
+                out << "\tsubq $8, %rsp\n";
+                out << "\tmovsd %xmm0, (%rsp)\n";
+                x64_sp_mod16 ^= 8;
             } else {
-                throw mx::Exception("PUSH supports int/pointer/string");
+                throw mx::Exception("PUSH supports int/pointer/string/float");
             }
         } else if (i.op1.type == OperandType::OP_CONSTANT) {
             out << "\tmovq $" << i.op1.op << ", %rax\n";
@@ -1445,8 +1461,13 @@ namespace mxvm {
             out << "\tpopq %rax\n";
             x64_sp_mod16 ^= 8;
             x64_emitStoreVar(out, "%rax", i.op1);
+        } else if (v.type == VarType::VAR_FLOAT) {
+            out << "\tmovsd (%rsp), %xmm0\n";
+            out << "\taddq $8, %rsp\n";
+            x64_sp_mod16 ^= 8;
+            out << "\tmovsd %xmm0, " << getMangledName(i.op1) << "(%rip)\n";
         } else {
-            throw mx::Exception("POP supports int/pointer");
+            throw mx::Exception("POP supports int/pointer/float");
         }
     }
 
