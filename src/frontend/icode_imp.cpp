@@ -934,7 +934,11 @@ namespace pascal {
         args.reserve(arguments.size());
         for (const auto &arg : arguments)
             args.push_back(visitor.eval(arg.get()));
-        std::string result = visitor.allocReg();
+        std::string result = (funcName == "mxvk_mouse_x" ||
+                              funcName == "mxvk_mouse_y" ||
+                              funcName == "mxvk_mouse_wheel_y")
+                                 ? visitor.allocFloatReg()
+                                 : visitor.allocReg();
         visitor.emit_invoke(funcName, args);
         visitor.emit("return " + result);
         for (const auto &arg : args)
