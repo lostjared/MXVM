@@ -189,6 +189,12 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/src/frontend/pas/
 if(WITH_MXVK)
     install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/examples/mxvk/darkside.pas
         DESTINATION examples/mxvk)
+    # Keep the Pascal Darkside example runnable from an installed SDK on
+    # Unix-like platforms.  The program resolves its assets from ./data.
+    if(UNIX OR APPLE)
+        install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/examples/mxvk/data/
+            DESTINATION examples/mxvk/data)
+    endif()
 endif()
 
 if(MSVC)

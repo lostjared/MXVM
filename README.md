@@ -91,6 +91,9 @@ MXVK support is optional. CMake enables `WITH_MXVK` automatically when an
 `ls-mxvk` runtime is found; otherwise it is disabled. Override detection with
 `-DWITH_MXVK=ON` or `-DWITH_MXVK=OFF`.
 
+When MXVK is enabled, Linux and macOS installs include the Darkside Pascal
+demo assets under `examples/mxvk/data`.
+
 ### MXVK compatibility module
 
 MXVM includes an `mxvk` module with the same `mxvk_*` ABI exported by the
