@@ -84,8 +84,22 @@ use the PowerShell script when working from PowerShell.
 | **Compile portable C with a toolchain** | `mxvmc program.mxvm --action compile --target generic --toolchain x86_64-w64-mingw32` |
 | **Compile -> Executable** | `mxvmc program.mxvm --path /usr/local/lib --action compile` |
 
-Generic C compilation defaults to `gcc`, adds `/O2` for `--vc`, and adds `-O3`
-when a `--toolchain` prefix is supplied.
+Generic C compilation defaults to `gcc -O3`. Use `--toolchain PREFIX` for
+`PREFIX-gcc -O3` or `--vc` for `cl /O2 /MD`.
+
+### MXVK compatibility module
+
+MXVM includes an `mxvk` module with the same `mxvk_*` ABI exported by the
+MXParser/ls-C MXVK module. Add `mxvk` to a program's module section:
+
+```mxvm
+section module { mxvk }
+```
+
+The MXVM wrapper forwards calls to the existing ls-C library at runtime. Set
+`MXVM_MXVK_LIBRARY` to its full library path when it is not on the system
+library path (for example, `C:\path\to\ls-mxvk.dll` on Windows or
+`/path/to/libls-mxvk.so` on Linux).
 
 ---
 
