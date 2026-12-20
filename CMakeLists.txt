@@ -19,9 +19,21 @@ if(MSVC)
     set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
     # Native module entry points have C linkage and can throw C++ exceptions.
     string(REPLACE "/EHsc" "/EHs" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    # /O2 is MSVC's maximum supported speed-optimization preset.  Do not add
+    # /GL here: this project links mixed C/C++ module objects and some MSVC
+    # toolchain versions reject those objects during DLL linking with /GL.
+    set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} /O2")
+    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /O2")
 else()
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3")
+        # GCC/Clang use their highest standard optimization level.  IPO is
+        # enabled on Unix; MinGW's export-all-symbols DLL linking is not
+        # compatible with LTO-generated symbol types.
+        if(NOT WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+        endif()
+        set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -O3")
+        set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3")
     else()
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -g")
     endif()
@@ -29,6 +41,10 @@ else()
 endif()
 
 option(WITH_SDL "Build with SDL module support" OFF)
+
+# Define the standard install directories before adding subdirectories.  SDL's
+# Windows runtime install rules use CMAKE_INSTALL_BINDIR during configuration.
+include(GNUInstallDirs)
 
 include(CheckIncludeFileCXX)
 
@@ -80,6 +96,7 @@ add_library(mxvm SHARED
     src/instruct.cpp
     src/icode.cpp
     src/icode_gen.cpp
+    src/icode_gen_c.cpp
     src/icode_gen_x64.cpp
     src/icode_gen_arm64.cpp
     src/icode_exec.cpp
@@ -92,7 +109,19 @@ add_library(mxvm SHARED
 
 target_link_libraries(mxvm PUBLIC scanner)
 if(WIN32 AND NOT MSVC)
-    find_package(dlfcn-win32 REQUIRED)
+    # Keep MinGW builds self-contained.  The repository includes dlfcn-win32;
+    # adding it as a subdirectory also propagates its dlfcn.h include directory
+    # to MXVM through the PUBLIC target link below.
+    set(MXVM_DLFCN_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/dlfcn-win32-1.4.2")
+    if(EXISTS "${MXVM_DLFCN_SOURCE_DIR}/CMakeLists.txt")
+        add_subdirectory("${MXVM_DLFCN_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/dlfcn-win32" EXCLUDE_FROM_ALL)
+        target_include_directories(mxvm PUBLIC "${MXVM_DLFCN_SOURCE_DIR}/src")
+        if(NOT TARGET dlfcn-win32::dl)
+            add_library(dlfcn-win32::dl ALIAS dl)
+        endif()
+    else()
+        find_package(dlfcn-win32 REQUIRED)
+    endif()
     target_link_libraries(mxvm PUBLIC dlfcn-win32::dl)
 elseif(NOT WIN32)
     target_link_libraries(mxvm PUBLIC ${CMAKE_DL_LIBS})
@@ -120,8 +149,6 @@ include(CTest)
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()
-include(GNUInstallDirs)
-
 # Install the language and VM examples with the compiler so an installation is
 # self-contained and can be used as a project/template directory.  Copy the
 # complete trees because the examples use companion assets such as fonts and
@@ -134,34 +161,35 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/src/frontend/pas/
 if(MSVC)
     set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION ${CMAKE_INSTALL_BINDIR})
     include(InstallRequiredSystemLibraries)
+    install(FILES
+        ${CMAKE_CURRENT_SOURCE_DIR}/scripts/setup-msvc-x64.bat
+        ${CMAKE_CURRENT_SOURCE_DIR}/scripts/setup-msvc-x64.ps1
+        DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
 endif()
 if(MINGW)
-    set(mxvm_runtime_install RUNTIME_DEPENDENCY_SET mxvm_runtime)
+    # CMake cannot reliably scan MinGW PE dependencies when the install is
+    # generated on a non-Windows host.  Install the MinGW runtime DLLs
+    # explicitly so the SDK is self-contained on Windows.
+    get_filename_component(mingw_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    set(MXVM_MINGW_RUNTIME_DIR "${mingw_bin_dir}" CACHE PATH
+        "Directory containing the MinGW runtime DLLs")
+    set(mxvm_mingw_runtime_dlls
+        "${MXVM_MINGW_RUNTIME_DIR}/libstdc++-6.dll"
+        "${MXVM_MINGW_RUNTIME_DIR}/libgcc_s_seh-1.dll"
+        "${MXVM_MINGW_RUNTIME_DIR}/libwinpthread-1.dll"
+    )
+    install(FILES ${mxvm_mingw_runtime_dlls}
+        DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
 endif()
-# The generated install script runs in its own policy scope.  Set CMP0207
-# there as well so CMake 4.3+ does not warn while resolving DLL dependencies.
-install(CODE [[
-    if(POLICY CMP0207)
-        cmake_policy(SET CMP0207 NEW)
-    endif()
-]])
 install(TARGETS mxvm
     EXPORT mxvmTargets
-    ${mxvm_runtime_install}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )
-if(MINGW)
-    get_filename_component(mingw_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
-    install(RUNTIME_DEPENDENCY_SET mxvm_runtime
-        DIRECTORIES "${mingw_bin_dir}"
-        PRE_EXCLUDE_REGEXES "^[Aa][Pp][Ii]-[Mm][Ss]-" "^[Ee][Xx][Tt]-[Mm][Ss]-"
-        POST_EXCLUDE_REGEXES "[/\\\\][Ss][Yy][Ss][Tt][Ee][Mm]32[/\\\\]"
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-    )
-endif()
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )

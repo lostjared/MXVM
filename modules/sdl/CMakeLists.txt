@@ -54,7 +54,7 @@ set_target_properties(mxvm_sdl PROPERTIES
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/sdl.mxvm ${CMAKE_CURRENT_BINARY_DIR}/sdl.mxvm COPYONLY)
 
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/sdl.mxvm
-    DESTINATION include/mxvm/modules/sdl
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/modules/sdl
     RENAME sdl.mxvm
 )
 
@@ -72,6 +72,13 @@ if(WIN32)
         "$<TARGET_FILE:SDL3::SDL3>"
         "$<TARGET_FILE:${mxvm_sdl_ttf}>"
         DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+    # Generic C programs linked with MSVC use the static MXVM SDL wrapper and
+    # therefore also need the SDL import libraries at link time.
+    install(FILES
+        "$<TARGET_LINKER_FILE:SDL3::SDL3>"
+        "$<TARGET_LINKER_FILE:${mxvm_sdl_ttf}>"
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/modules/sdl
     )
     if(TARGET Freetype::Freetype)
         install(FILES "$<TARGET_FILE:Freetype::Freetype>"

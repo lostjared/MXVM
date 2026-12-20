@@ -19,6 +19,8 @@
 #include <vector>
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
 
 enum class vm_action {
@@ -28,6 +30,7 @@ enum class vm_action {
     compile
 };
 enum class vm_target {
+    generic,
     x86_64_linux,
     x86_64_macos,
     x86_64_windows,
@@ -60,6 +63,9 @@ std::ostream &operator<<(std::ostream &out, const vm_target &t) {
     case vm_target::x86_64_linux:
         out << "linux";
         break;
+    case vm_target::generic:
+        out << "generic";
+        break;
     case vm_target::x86_64_macos:
         out << "macos";
         break;
@@ -75,8 +81,11 @@ std::ostream &operator<<(std::ostream &out, const vm_target &t) {
 
 struct Args {
     std::string source_file;
+    std::vector<std::string> source_files;
+    bool object_path_explicit = false;
+    bool include_path_explicit = false;
     std::string output_file;
-#ifdef _WIN32
+#ifdef MXVM_MODULE_PATH
     std::string module_path = MXVM_MODULE_PATH;
     std::string include_path = MXVM_MODULE_INCLUDE_PATH;
 #else
@@ -93,6 +102,7 @@ struct Args {
     bool Makefile = false;
     bool only_test = false;
     std::string toolchain;
+    bool vc = false;
 };
 
 template <typename T>
@@ -110,6 +120,30 @@ int translate_x64(const mxvm::Platform &platform, std::unique_ptr<mxvm::Program>
 void collectAndRegisterAllExterns(std::unique_ptr<mxvm::Program> &program);
 void createMakefile(Args *args);
 
+bool discover_module_paths(Args &args, const std::filesystem::path &executable_path) {
+    std::error_code error;
+    const auto resolved_executable = std::filesystem::weakly_canonical(executable_path, error);
+    if (error)
+        return false;
+
+    const auto install_prefix = resolved_executable.parent_path().parent_path();
+#ifdef MXVM_INSTALL_LIBDIR
+    const auto libraries = install_prefix / MXVM_INSTALL_LIBDIR;
+#else
+    const auto libraries = install_prefix / "lib";
+#endif
+    const auto modules = libraries / "modules";
+    if (!std::filesystem::is_directory(modules))
+        return false;
+
+    args.module_path = libraries.generic_string();
+    const auto includes = install_prefix / "include" / "mxvm" / "modules";
+    // Bundled installations may keep declarations beside the libraries.
+    args.include_path = std::filesystem::is_directory(includes)
+        ? includes.generic_string() : modules.generic_string();
+    return true;
+}
+
 Args proc_args(int argc, char **argv) {
     Args args;
     std::string p = "linux";
@@ -120,14 +154,7 @@ Args proc_args(int argc, char **argv) {
     if (length != 0 && length < executable.size()) {
         executable.resize(length);
         const auto executable_path = std::filesystem::path(executable);
-        const auto install_prefix = executable_path.parent_path().parent_path();
-        const auto installed_modules = install_prefix / "lib" / "modules";
-        const auto installed_includes = install_prefix / "include" / "mxvm" / "modules";
-        if (std::filesystem::is_directory(installed_modules) &&
-            std::filesystem::is_directory(installed_includes)) {
-            args.module_path = (install_prefix / "lib").generic_string();
-            args.include_path = installed_includes.generic_string();
-        } else {
+        if (!discover_module_paths(args, executable_path)) {
             // A build-tree executable lives in <build>/src/vm.  Use the
             // generated module directories so mxvmc is usable before install.
             const auto build_root = executable_path.parent_path().parent_path().parent_path();
@@ -136,6 +163,29 @@ Args proc_args(int argc, char **argv) {
                 args.module_path = build_root.generic_string();
                 args.include_path = build_modules.generic_string();
             }
+        }
+    }
+#elif defined(__APPLE__)
+    // Resolve symlinks so commands installed in a PATH directory find their bundle.
+    uint32_t executable_size = 0;
+    _NSGetExecutablePath(nullptr, &executable_size);
+    std::vector<char> executable(executable_size);
+    if (_NSGetExecutablePath(executable.data(), &executable_size) == 0) {
+        std::error_code error;
+        const auto executable_path = std::filesystem::canonical(executable.data(), error);
+        if (!error)
+            discover_module_paths(args, executable_path);
+    }
+#elif defined(__linux__)
+    std::error_code error;
+    const auto executable_path = std::filesystem::canonical("/proc/self/exe", error);
+    if (!error && !discover_module_paths(args, executable_path)) {
+        // A build-tree executable lives in <build>/src/vm.
+        const auto build_root = executable_path.parent_path().parent_path().parent_path();
+        const auto build_modules = build_root / "modules";
+        if (std::filesystem::is_directory(build_modules)) {
+            args.module_path = build_root.generic_string();
+            args.include_path = build_modules.generic_string();
         }
     }
 #endif
@@ -177,7 +227,7 @@ Args proc_args(int argc, char **argv) {
         .addOptionSingleValue('a', "action")
         .addOptionDoubleValue(128, "action", "action to take [translate,  interpret]")
         .addOptionSingleValue('t', "target")
-        .addOptionDoubleValue(129, "target", "output target: [linux, macos, macos-arm, windows]")
+        .addOptionDoubleValue(129, "target", "output target: [generic, linux, macos, macos-arm, windows]")
         .addOptionSingle('d', "debug mode")
         .addOptionDouble(130, "debug", "debug mode")
         .addOptionSingle('i', "instruction trace mode")
@@ -196,7 +246,8 @@ Args proc_args(int argc, char **argv) {
         .addOptionDouble(140, "makefile", "generate Makefile")
         .addOptionDouble(141, "dry-run", "check for correctness do not execute")
         .addOptionSingleValue('T', "toolchain prefix")
-        .addOptionDoubleValue(142, "toolchain", "cross-compilation toolchain prefix (e.g. x86_64-w64-mingw32)");
+        .addOptionDoubleValue(142, "toolchain", "cross-compilation toolchain prefix (e.g. x86_64-w64-mingw32)")
+        .addOptionDouble(143, "vc", "compile generic C with MSVC cl.exe");
 
     if (argc == 1) {
         print_help(argz);
@@ -209,6 +260,9 @@ Args proc_args(int argc, char **argv) {
             case 141:
                 args.only_test = true;
                 break;
+            case 143:
+                args.vc = true;
+                break;
             case 'T':
             case 142:
                 args.toolchain = arg.arg_value;
@@ -220,10 +274,12 @@ Args proc_args(int argc, char **argv) {
             case 'I':
             case 137:
                 args.include_path = arg.arg_value;
+                args.include_path_explicit = true;
                 break;
             case 'x':
             case 136:
                 args.object_path = arg.arg_value;
+                args.object_path_explicit = true;
                 break;
             case 134:
             case 'p':
@@ -262,7 +318,12 @@ Args proc_args(int argc, char **argv) {
                 break;
             case 't':
             case 129:
-                if (arg.arg_value == "macos" || arg.arg_value == "macos-arm") {
+                if (arg.arg_value == "generic") {
+                    // Generic C uses the host C ABI and the same Linux-style
+                    // static module archives as the existing compiler path.
+                    args.target = vm_target::generic;
+                    args.platform = mxvm::Platform::LINUX;
+                } else if (arg.arg_value == "macos" || arg.arg_value == "macos-arm") {
                     args.platform = mxvm::Platform::DARWIN;
                     args.target = arg.arg_value == "macos-arm" ? vm_target::arm64_macos : vm_target::x86_64_macos;
                 } else if (arg.arg_value == "linux") {
@@ -277,7 +338,7 @@ Args proc_args(int argc, char **argv) {
                 break;
             default:
             case '-':
-                args.source_file = arg.arg_value;
+                args.source_files.push_back(arg.arg_value);
                 break;
             }
         }
@@ -288,6 +349,31 @@ Args proc_args(int argc, char **argv) {
         std::cerr << Col("MXVM: ", mx::Color::RED) << " Exception: " << e.what() << "\n";
     }
 
+    if (!args.source_files.empty()) {
+        args.source_file = args.source_files.front();
+        const auto root_directory = std::filesystem::absolute(args.source_file).parent_path();
+        if (!args.object_path_explicit)
+            args.object_path = root_directory.string();
+        for (size_t i = 1; i < args.source_files.size(); ++i) {
+            auto unit = std::filesystem::path(args.source_files[i]);
+            if (unit.extension() != ".mxvm") unit += ".mxvm";
+            if (std::filesystem::absolute(unit).parent_path().lexically_normal() !=
+                std::filesystem::absolute(args.object_path).lexically_normal())
+                throw mx::Exception("Object files must be in the object path: " + unit.string());
+            if (!std::filesystem::is_regular_file(unit))
+                throw mx::Exception("Object file not found: " + unit.string());
+        }
+        // Resolve module definitions alongside the libraries selected with --path.
+        const auto module_root = std::filesystem::path(args.module_path);
+        if (!args.include_path_explicit && std::filesystem::is_directory(module_root / "modules")) {
+            const auto build_includes = module_root / "modules";
+            const auto installed_includes = module_root.parent_path() / "include/mxvm/modules";
+            if (std::filesystem::is_directory(installed_includes))
+                args.include_path = installed_includes.string();
+            else
+                args.include_path = build_includes.string();
+        }
+    }
     if (!args.source_file.empty()) {
         constexpr std::string_view ext = ".mxvm";
         if (args.source_file.size() < ext.size() ||
@@ -308,8 +394,13 @@ Args proc_args(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
-    Args args = proc_args(argc, argv);
-    return process_arguments(&args);
+    try {
+        Args args = proc_args(argc, argv);
+        return process_arguments(&args);
+    } catch (const std::exception &error) {
+        std::cerr << "MXVM: " << error.what() << "\n";
+        return EXIT_FAILURE;
+    }
 }
 
 int process_arguments(Args *args) {
@@ -326,12 +417,58 @@ int process_arguments(Args *args) {
     std::unique_ptr<mxvm::Program> program(new mxvm::Program());
     program->setMainBase(program.get());
     program->platform = args->platform;
+    program->generic_target = args->target == vm_target::generic;
     program->arm64_target = args->target == vm_target::arm64_macos;
     if (args->action == vm_action::compile) {
         exitCode = action_translate(args->platform, program, args);
         if (exitCode == 0) {
             if (mxvm::Program::base != nullptr && !mxvm::Program::base->root_name.empty()) {
-                if (args->platform == mxvm::Platform::LINUX || args->platform == mxvm::Platform::WINX64) {
+                if (args->target == vm_target::generic) {
+                    // --vc is explicit and always uses cl.exe. Otherwise an
+                    // explicitly supplied toolchain takes precedence, with
+                    // CC only providing the default compiler override.
+                    std::string compiler = args->vc
+                        ? "cl"
+                        : (args->toolchain.empty() ? "cc" : args->toolchain + "-gcc");
+                    if (!args->vc && args->toolchain.empty()) {
+                        if (const char *cc_env = getenv("CC"); cc_env != nullptr)
+                            compiler = cc_env;
+                    }
+                    std::ostringstream cc_cmd;
+                    cc_cmd << compiler << " ";
+                    if (args->vc)
+                        cc_cmd << "/O2 /MD ";
+                    else if (!args->toolchain.empty())
+                        cc_cmd << "-O3 ";
+                    for (const auto &f : mxvm::Program::base->filenames)
+                        cc_cmd << '"' << f << '"' << ' ';
+                    std::set<std::string> arch;
+                    for (const auto &m : mxvm::Program::base->external) {
+                        if (m.module && m.mod != "main" && m.name != "strlen")
+                            arch.insert(m.mod);
+                    }
+                    for (const auto &m : arch)
+                    {
+                        cc_cmd << '"' << args->module_path << "/modules/" << m;
+                        if (args->vc)
+                            cc_cmd << "/mxvm_" << m << "_static.lib\" ";
+                        else
+                            cc_cmd << "/libmxvm_" << m << "_static.a\" ";
+                    }
+                    if (args->vc && arch.contains("sdl")) {
+                        cc_cmd << '"' << args->module_path << "/modules/sdl/SDL3.lib\" ";
+                        cc_cmd << '"' << args->module_path << "/modules/sdl/SDL3_ttf.lib\" ";
+                    }
+                    if (args->vc)
+                        cc_cmd << "/Fe:" << mxvm::Program::base->root_name << ".exe";
+                    else
+                        cc_cmd << "-lm -o \"" << mxvm::Program::base->root_name << "\"";
+                    std::cout << cc_cmd.str() << "\n";
+                    if (system(cc_cmd.str().c_str()) != 0) {
+                        std::cerr << Col("MXVM: ", mx::Color::RED) << "C compilation/linking failed\n";
+                        return EXIT_FAILURE;
+                    }
+                } else if (args->platform == mxvm::Platform::LINUX || args->platform == mxvm::Platform::WINX64) {
                     std::vector<std::string> object_files;
                     std::string assembler = args->toolchain.empty() ? "as" : args->toolchain + "-as";
                     const char *as_env = getenv("AS");
@@ -468,6 +605,25 @@ int process_arguments(Args *args) {
                     for (auto &m : arch) {
                         modules_archives << args->module_path << "/modules/" << m << "/libmxvm_" << m << "_static.a ";
                     }
+#ifdef __APPLE__
+                    if (arch.count("sdl") && (!ldf || !*ldf)) {
+                        const auto frameworks = std::filesystem::weakly_canonical(args->module_path)
+                            .parent_path().parent_path().parent_path() / "Frameworks";
+                        std::filesystem::path sdl, ttf;
+                        if (std::filesystem::is_directory(frameworks)) {
+                            for (const auto &entry : std::filesystem::directory_iterator(frameworks)) {
+                                const auto name = entry.path().filename().string();
+                                if (name.starts_with("libSDL3_ttf.") && entry.path().extension() == ".dylib")
+                                    ttf = entry.path();
+                                else if (name.starts_with("libSDL3.") && entry.path().extension() == ".dylib")
+                                    sdl = entry.path();
+                            }
+                        }
+                        if (!sdl.empty() && !ttf.empty())
+                            ldflags += " \"" + ttf.string() + "\" \"" + sdl.string() +
+                                       "\" -Wl,-rpath,\"" + frameworks.string() + "\"";
+                    }
+#endif
                     std::ostringstream clang_link_cmd;
                     clang_link_cmd << clang << " ";
                     for (auto &obj : object_files) {
@@ -530,7 +686,8 @@ int translate_x64(const mxvm::Platform &platform, std::unique_ptr<mxvm::Program>
         if (parser.generateProgramCode(mxvm::Mode::MODE_COMPILE, program)) {
             collectAndRegisterAllExterns(program);
             std::string output_file(output);
-            std::string program_name = output_file.empty() ? program->name + ".s" : output_file;
+            const bool generic = args->target == vm_target::generic;
+            std::string program_name = output_file.empty() ? program->name + (generic ? ".c" : ".s") : output_file;
             std::fstream file;
             if (program->root_name == program->name)
                 program->object = false;
@@ -539,13 +696,16 @@ int translate_x64(const mxvm::Platform &platform, std::unique_ptr<mxvm::Program>
             file.open(program_name, std::ios::out);
             if (file.is_open()) {
                 std::ostringstream code_v;
-                program->generateCode(platform, program->object, code_v);
+                if (generic)
+                    program->generic_generateCode(program->object, code_v);
+                else
+                    program->generateCode(platform, program->object, code_v);
                 program->assembly_code = code_v.str();
                 // The existing peephole pass is x86-64 syntax aware.  ARM64
                 // output is already emitted in its final Darwin syntax and
                 // must not pass through x86 register/label rewrites.
-                std::string opt_code = program->arm64_target ? program->assembly_code
-                                                             : program->gen_optimize(program->assembly_code, platform);
+                std::string opt_code = generic ? program->assembly_code :
+                    (program->arm64_target ? program->assembly_code : program->gen_optimize(program->assembly_code, platform));
                 file << opt_code;
                 if (mxvm::html_mode) {
                     std::ofstream htmlFile(program->name + ".html");
@@ -557,7 +717,7 @@ int translate_x64(const mxvm::Platform &platform, std::unique_ptr<mxvm::Program>
                 }
                 file.close();
                 if (mxvm::Program::base != nullptr) {
-                    mxvm::Program::base->add_filename(program->name + ".s");
+                    mxvm::Program::base->add_filename(generic ? program_name : program->name + ".s");
                 }
             }
         } else {
@@ -847,6 +1007,8 @@ void createMakefile(Args *args) {
                 << " --target " << args->target;
     if (!args->toolchain.empty())
         compile_cmd << " --toolchain " << args->toolchain;
+    if (args->vc)
+        compile_cmd << " --vc";
     if (!args->include_path.empty())
         compile_cmd << " --include \"" << args->include_path << "\"";
 
@@ -869,6 +1031,8 @@ void createMakefile(Args *args) {
          << " --target " << args->target;
     if (!args->toolchain.empty())
         file << " --toolchain " << args->toolchain;
+    if (args->vc)
+        file << " --vc";
     file << "\n\n";
     file << "clean:\n";
     file << "\trm -f $(PROGRAM) $(PROGRAM).exe *.o *.s\n";
