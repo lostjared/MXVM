@@ -96,6 +96,16 @@ if(MXVK_RUNTIME_LIBRARY)
 endif()
 option(WITH_MXVK "Build the MXVK compatibility module" ${MXVM_MXVK_DEFAULT})
 option(WITH_MUTATRIS "Install the MXVM Pascal Mutatris example and resources" OFF)
+option(WITH_ASTEROIDS "Install the MXVM Pascal Asteroids example resources" OFF)
+set(MXVM_ASTEROIDS_ASSET_DEFAULT "${CMAKE_BINARY_DIR}/asteroids-pascal")
+if(NOT DEFINED MXVM_ASTEROIDS_ASSET_DIR OR
+   "${MXVM_ASTEROIDS_ASSET_DIR}" STREQUAL "")
+    set(MXVM_ASTEROIDS_ASSET_DIR "${MXVM_ASTEROIDS_ASSET_DEFAULT}" CACHE PATH
+        "Built Asteroids asset directory containing data/")
+else()
+    set(MXVM_ASTEROIDS_ASSET_DIR "${MXVM_ASTEROIDS_ASSET_DIR}" CACHE PATH
+        "Built Asteroids asset directory containing data/")
+endif()
 set(MXVM_MUTATRIS_ASSET_DEFAULT
     "${CMAKE_CURRENT_SOURCE_DIR}/examples/mxvk/mutatris")
 if(NOT DEFINED MXVM_MUTATRIS_ASSET_DIR OR
@@ -119,6 +129,18 @@ if(WITH_MUTATRIS)
             "WITH_MUTATRIS requires MXVM_MUTATRIS_ASSET_DIR to point to the "
             "built Mutatris asset directory containing MutatrisAssets.pas, data/, and shaders/")
     endif()
+endif()
+if(WITH_ASTEROIDS AND NOT WITH_MXVK)
+    message(FATAL_ERROR "WITH_ASTEROIDS requires WITH_MXVK=ON")
+endif()
+if(WITH_ASTEROIDS)
+    foreach(asset IN ITEMS font.ttf sprite_vert.spv space_rox.frag.spv)
+        if(NOT EXISTS "${MXVM_ASTEROIDS_ASSET_DIR}/data/${asset}")
+            message(FATAL_ERROR
+                "WITH_ASTEROIDS requires MXVM_ASTEROIDS_ASSET_DIR to point to "
+                "the built Asteroids directory containing data/${asset}")
+        endif()
+    endforeach()
 endif()
 if(WITH_MXVK AND NOT MXVK_RUNTIME_LIBRARY)
     message(STATUS "MXVK compatibility module enabled; runtime DLL will be resolved at launch")
@@ -229,6 +251,32 @@ add_compile_definitions()
 add_subdirectory(src/vm)
 add_subdirectory(src/html_gen)
 add_subdirectory(src/frontend)
+if(WITH_ASTEROIDS)
+    set(MXVM_ASTEROIDS_BYTECODE "${MXVM_ASTEROIDS_ASSET_DIR}/Asteroids.mx")
+    if(WIN32)
+        set(mxvm_path_separator ";")
+    else()
+        set(mxvm_path_separator ":")
+    endif()
+    add_custom_command(OUTPUT "${MXVM_ASTEROIDS_BYTECODE}"
+        COMMAND "${CMAKE_COMMAND}" -E env
+            "PATH=$<TARGET_FILE_DIR:mxvm>${mxvm_path_separator}$ENV{PATH}"
+            $<TARGET_FILE:mxx> -c
+            SpaceRoxGame.pas SpaceRoxView.pas asteroids.pas
+        COMMAND "${CMAKE_COMMAND}" -E env
+            "PATH=$<TARGET_FILE_DIR:mxvm>${mxvm_path_separator}$ENV{PATH}"
+            $<TARGET_FILE:mxvmc>
+            Asteroids.mxvm --action translate --target bytecode
+        WORKING_DIRECTORY "${MXVM_ASTEROIDS_ASSET_DIR}"
+        DEPENDS mxx mxvmc mxvm_std mxvm_io mxvm_string mxvm_mxvk
+            "${MXVM_ASTEROIDS_ASSET_DIR}/asteroids.pas"
+            "${MXVM_ASTEROIDS_ASSET_DIR}/SpaceRoxGame.pas"
+            "${MXVM_ASTEROIDS_ASSET_DIR}/SpaceRoxView.pas"
+        VERBATIM)
+    add_custom_target(asteroids_bytecode ALL DEPENDS "${MXVM_ASTEROIDS_BYTECODE}")
+    install(FILES "${MXVM_ASTEROIDS_BYTECODE}"
+        DESTINATION examples/pascal/Asteroids)
+endif()
 include(CTest)
 if(BUILD_TESTING)
     add_subdirectory(tests)
@@ -256,6 +304,10 @@ if(WITH_MXVK)
             DESTINATION examples/mxvk/mutatris/data)
         install(DIRECTORY "${MXVM_MUTATRIS_ASSET_DIR}/shaders/"
             DESTINATION examples/mxvk/mutatris/shaders)
+    endif()
+    if(WITH_ASTEROIDS)
+        install(DIRECTORY "${MXVM_ASTEROIDS_ASSET_DIR}/data/"
+            DESTINATION examples/pascal/Asteroids/data)
     endif()
     # Keep the Pascal Darkside example runnable from an installed SDK on all
     # supported platforms.  The program resolves its assets from ./data.

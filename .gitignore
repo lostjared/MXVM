@@ -5,3 +5,4 @@
 *.s
 debug_info.txt
 *.o
+!src/frontend/pas/Asteroids/CMakeLists.txt
