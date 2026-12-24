@@ -1,0 +1,102 @@
+program Arm64Abi {
+    section data {
+        int rax = 0
+        int rbx = 0
+        int rcx = 0
+        int result = 0
+        int __funcret_Choice = 0
+        int r8 = 0
+        int counter = 2
+        string text_format = "%s"
+        string newline = "\n"
+        int piece_y = 17
+        int unused_data = 123
+        ptr unused_pointer = null
+        string fmt = "%lld\n"
+        string stream_fmt = "%lld %lld %lld\n"
+        string buf, 32
+        string negative = "-42"
+    }
+    section code {
+        invoke atoi, negative
+        return result
+        cmp result, -42
+        jne fail
+        invoke fprintf, stdout, stream_fmt, result, 23, 45
+        mov rbx, 987
+        invoke snprintf, buf, 32, fmt, rbx
+        return result
+        cmp rbx, 987
+        jne fail
+        cmp result, 4
+        jne fail
+        print buf
+        invoke mxvk_camera, 1, 2, 3, 4, 5, 6, 7, 8, 9
+        return result
+        cmp result, -7
+        jne fail
+        invoke render_texture, 1, 2, 3, 4, 5, 6, 7, 8, 4294967297, 4294967298
+        invoke draw_text, 1, 2, fmt, 4, 5, 6, 7, 8, 4294967299
+        mov rbx, piece_y
+        add rbx, 1
+        mov rcx, rbx
+        push rbx
+        mov rbx, 3
+        call change
+        pop rbx
+        cmp rbx, 18
+        jne fail
+        cmp rax, 108
+        jne fail
+        mov rbx, 67
+        push rbx
+        call nested
+        pop rbx
+        cmp rbx, 67
+        jne fail
+        print text_format, negative
+        print newline
+    loop:
+        push r8
+        call PROC_Scratch
+        pop r8
+        sub counter, 1
+        cmp counter, 0
+        jne loop
+        call FUNC_Choice
+        cmp rax, 1
+        jne fail
+        call PROC_Observed
+        cmp rax, 77
+        jne fail
+        done
+    fail:
+        exit 1
+    function change:
+        mov rax, rcx
+        add rax, 90
+        mov rbx, 10
+        ret
+    function nested:
+        call change
+        ret
+    function PROC_Scratch:
+        mov r8, 100
+        ret
+    function PROC_Observed:
+        mov rax, 77
+        ret
+    function FUNC_Choice:
+        cmp counter, 0
+        jne other
+        mov __funcret_Choice, 1
+        jmp FUNC_END_Choice
+    other:
+        mov __funcret_Choice, 0
+    FUNC_END_Choice:
+        mov rax, __funcret_Choice
+        ret
+    function exported_only:
+        ret
+    }
+}

@@ -156,6 +156,11 @@ static std::optional<std::filesystem::path> find_macos_mxvk_runtime_dir(const Ar
         if (std::filesystem::is_regular_file(directory / "libls-mxvk.dylib", error))
             return std::filesystem::absolute(directory);
     }
+#ifdef MXVK_CONFIGURED_LIBRARY
+    const std::filesystem::path configured(MXVK_CONFIGURED_LIBRARY);
+    if (std::filesystem::is_regular_file(configured, error))
+        return configured.parent_path();
+#endif
     return std::nullopt;
 }
 
@@ -181,6 +186,25 @@ static void append_module_link_flags(std::ostringstream &command, const Args &ar
         command << '"' << archive->string() << "\" ";
     }
     if (include_sdl_dependencies && modules.contains("sdl")) {
+#ifdef __APPLE__
+        if (!msvc && (args.platform == mxvm::Platform::DARWIN || args.target == vm_target::generic)) {
+            std::error_code error;
+            const auto libraries = std::filesystem::weakly_canonical(args.module_path, error);
+            if (!error) {
+                const auto frameworks = libraries.parent_path().parent_path().parent_path() / "Frameworks";
+                const auto sdl = frameworks / "libSDL3.0.dylib";
+                const auto ttf = frameworks / "libSDL3_ttf.0.dylib";
+                if (std::filesystem::is_regular_file(sdl, error) &&
+                    std::filesystem::is_regular_file(ttf, error)) {
+                    // MXVK in the app already uses this SDL pair. Link the same
+                    // copies so dyld registers each Objective-C class only once.
+                    command << shell_quote_path(sdl) << ' ' << shell_quote_path(ttf)
+                            << " -Xlinker -rpath -Xlinker " << shell_quote_path(frameworks) << ' ';
+                    return;
+                }
+            }
+        }
+#endif
         const auto directory = module_directory(args, "sdl");
         if (msvc) {
             for (const auto &name : {"SDL3.lib", "SDL3_ttf.lib"}) {
@@ -189,18 +213,22 @@ static void append_module_link_flags(std::ostringstream &command, const Args &ar
                     command << '"' << library.string() << "\" ";
             }
         } else {
+#ifdef __APPLE__
+            command << "-L\"" << directory.string() << "\" -L/opt/homebrew/lib -L/usr/local/lib -lSDL3 -lSDL3_ttf ";
+#else
             command << "-L\"" << directory.string() << "\" -lSDL3 -lSDL3_ttf ";
+#endif
         }
     }
     if (!msvc && args.platform == mxvm::Platform::LINUX && modules.contains("mxvk"))
         command << "-ldl ";
 }
 
-bool discover_module_paths(Args &args, const std::filesystem::path &executable_path) {
+void discover_module_paths(Args &args, const std::filesystem::path &executable_path) {
     std::error_code error;
     const auto resolved_executable = std::filesystem::weakly_canonical(executable_path, error);
     if (error)
-        return false;
+        return;
 
     const auto install_prefix = resolved_executable.parent_path().parent_path();
 #ifdef MXVM_INSTALL_LIBDIR
@@ -209,15 +237,22 @@ bool discover_module_paths(Args &args, const std::filesystem::path &executable_p
     const auto libraries = install_prefix / "lib";
 #endif
     const auto modules = libraries / "modules";
-    if (!std::filesystem::is_directory(modules))
-        return false;
+    if (std::filesystem::is_directory(modules)) {
+        args.module_path = libraries.generic_string();
+        const auto includes = install_prefix / "include" / "mxvm" / "modules";
+        // Bundled installations may keep declarations beside the libraries.
+        args.include_path = std::filesystem::is_directory(includes)
+            ? includes.generic_string() : modules.generic_string();
+        return;
+    }
 
-    args.module_path = libraries.generic_string();
-    const auto includes = install_prefix / "include" / "mxvm" / "modules";
-    // Bundled installations may keep declarations beside the libraries.
-    args.include_path = std::filesystem::is_directory(includes)
-        ? includes.generic_string() : modules.generic_string();
-    return true;
+    // A build-tree executable lives in <build>/src/vm.
+    const auto build_root = resolved_executable.parent_path().parent_path().parent_path();
+    const auto build_modules = build_root / "modules";
+    if (std::filesystem::is_directory(build_modules)) {
+        args.module_path = build_root.generic_string();
+        args.include_path = build_modules.generic_string();
+    }
 }
 
 Args proc_args(int argc, char **argv) {
@@ -229,41 +264,20 @@ Args proc_args(int argc, char **argv) {
     const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
     if (length != 0 && length < executable.size()) {
         executable.resize(length);
-        const auto executable_path = std::filesystem::path(executable);
-        if (!discover_module_paths(args, executable_path)) {
-            // A build-tree executable lives in <build>/src/vm.  Use the
-            // generated module directories so mxvmc is usable before install.
-            const auto build_root = executable_path.parent_path().parent_path().parent_path();
-            const auto build_modules = build_root / "modules";
-            if (std::filesystem::is_directory(build_modules)) {
-                args.module_path = build_root.generic_string();
-                args.include_path = build_modules.generic_string();
-            }
-        }
+        discover_module_paths(args, std::filesystem::path(executable));
     }
 #elif defined(__APPLE__)
     // Resolve symlinks so commands installed in a PATH directory find their bundle.
     uint32_t executable_size = 0;
     _NSGetExecutablePath(nullptr, &executable_size);
     std::vector<char> executable(executable_size);
-    if (_NSGetExecutablePath(executable.data(), &executable_size) == 0) {
-        std::error_code error;
-        const auto executable_path = std::filesystem::canonical(executable.data(), error);
-        if (!error)
-            discover_module_paths(args, executable_path);
-    }
+    if (_NSGetExecutablePath(executable.data(), &executable_size) == 0)
+        discover_module_paths(args, executable.data());
 #elif defined(__linux__)
     std::error_code error;
     const auto executable_path = std::filesystem::canonical("/proc/self/exe", error);
-    if (!error && !discover_module_paths(args, executable_path)) {
-        // A build-tree executable lives in <build>/src/vm.
-        const auto build_root = executable_path.parent_path().parent_path().parent_path();
-        const auto build_modules = build_root / "modules";
-        if (std::filesystem::is_directory(build_modules)) {
-            args.module_path = build_root.generic_string();
-            args.include_path = build_modules.generic_string();
-        }
-    }
+    if (!error)
+        discover_module_paths(args, executable_path);
 #endif
 #ifdef __APPLE__
     p = "macos";
@@ -540,6 +554,12 @@ int process_arguments(Args *args) {
                             arch.insert(m.mod);
                     }
                     append_module_link_flags(cc_cmd, *args, arch, args->vc, true);
+#ifdef __APPLE__
+                    if (!args->vc && arch.contains("mxvk")) {
+                        if (const auto runtime = find_macos_mxvk_runtime_dir(*args))
+                            cc_cmd << "-Xlinker -rpath -Xlinker " << shell_quote_path(*runtime) << " ";
+                    }
+#endif
                     if (args->vc)
                         cc_cmd << "/Fe:" << mxvm::Program::base->root_name << ".exe";
                     else
@@ -680,27 +700,10 @@ int process_arguments(Args *args) {
                         }
                     }
                     append_module_link_flags(modules_archives, *args, arch, false, true);
+#ifdef __APPLE__
                     if (arch.contains("mxvk")) {
                         if (const auto runtime = find_macos_mxvk_runtime_dir(*args))
                             ldflags += " -Xlinker -rpath -Xlinker " + shell_quote_path(*runtime);
-                    }
-#ifdef __APPLE__
-                    if (arch.count("sdl") && (!ldf || !*ldf)) {
-                        const auto frameworks = std::filesystem::weakly_canonical(args->module_path)
-                            .parent_path().parent_path().parent_path() / "Frameworks";
-                        std::filesystem::path sdl, ttf;
-                        if (std::filesystem::is_directory(frameworks)) {
-                            for (const auto &entry : std::filesystem::directory_iterator(frameworks)) {
-                                const auto name = entry.path().filename().string();
-                                if (name.starts_with("libSDL3_ttf.") && entry.path().extension() == ".dylib")
-                                    ttf = entry.path();
-                                else if (name.starts_with("libSDL3.") && entry.path().extension() == ".dylib")
-                                    sdl = entry.path();
-                            }
-                        }
-                        if (!sdl.empty() && !ttf.empty())
-                            ldflags += " \"" + ttf.string() + "\" \"" + sdl.string() +
-                                       "\" -Wl,-rpath,\"" + frameworks.string() + "\"";
                     }
 #endif
                     std::ostringstream clang_link_cmd;
