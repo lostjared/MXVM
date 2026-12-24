@@ -1,0 +1,190 @@
+program WinFrames {
+    section object {
+        WinPeer
+    }
+    section data {
+        int rax = 0
+        int input = 0
+        int local = 0
+        int depth = 0
+        int saved = 0
+        int code = 0
+        int arg_a = 0
+        float arg_b = 0.0
+        int arg_c = 0
+        int arg_d = 0
+        float arg_e = 0.0
+        int arg_f = 0
+        int index = 0
+        int value = 0
+        ptr array = null
+        string fmt = "%lld %lld %lld %lld %.2f"
+        float real = 2.5
+        int preserved = 0
+        int dividend = 0
+        int quotient = 0
+        int remainder = 0
+        int scratch = 0
+        int boolean = 0
+        int key_raw = 0
+        int unused_scalar = 71
+        string line_format = "%s"
+        string newline = "\n"
+        string message = " ok"
+    }
+    section code {
+    start:
+        mov input, 5
+        call factorial
+        cmp rax, 120
+        jne failure
+        push rax
+        print fmt, input, rax, input, rax, real
+        pop saved
+        cmp saved, 120
+        jne failure
+        call six_args
+        cmp rax, 248
+        jne failure
+        mov input, -19
+        div value, input, 4
+        cmp value, -4
+        jne failure
+        mod value, input, 8
+        cmp value, -3
+        jne failure
+        mov depth, 1
+        push 23
+        push 47
+        stack_sub depth
+        call dynamic_call
+        pop value
+        cmp value, 23
+        jne failure
+        alloc array, 8, 3
+        mov index, 2
+        cmp index, 0
+        jl bounds_error
+        cmp index, 2
+        jle in_range
+    bounds_error:
+        exit 1
+    in_range:
+        store value, array, index, 8
+        load code, array, index, 8
+        free array
+        cmp code, 23
+        jne failure
+        call check_unit
+        cmp rax, 41
+        jne failure
+        mov dividend, -19
+        mov scratch, dividend
+        div scratch, 6
+        mov quotient, scratch
+        mov scratch, dividend
+        mod scratch, 6
+        mov remainder, scratch
+        cmp quotient, -3
+        jne failure
+        cmp remainder, -1
+        jne failure
+        mov scratch, 4294967296
+        neg scratch
+        invoke abs, scratch
+        return scratch
+        cmp scratch, 4294967296
+        jne failure
+        mov scratch, remainder
+        not scratch
+        cmp scratch, 0
+        jne failure
+        cmp quotient, 0
+        jl either_true
+        cmp remainder, 0
+        jne either_true
+        mov boolean, 0
+        jmp either_end
+    either_true:
+        mov boolean, 1
+    either_end:
+        cmp boolean, 1
+        jne failure
+        cmp quotient, 0
+        jge both_false
+        cmp remainder, 0
+        je both_false
+        mov boolean, 1
+        jmp both_end
+    both_false:
+        mov boolean, 0
+    both_end:
+        cmp boolean, 1
+        jne failure
+        invoke mxvk_key_down, 1
+        return key_raw
+        cmp key_raw, 0
+        je failure
+        cmp key_raw, -7
+        jne failure
+        invoke mxvk_key_down, 0
+        return key_raw
+        cmp key_raw, 0
+        jne failure
+        print line_format, message
+        print newline
+        exit 0
+        done
+    failure:
+        exit 2
+    function factorial:
+        mov local, input
+        cmp local, 1
+        jle base_case
+        sub input, 1
+        push local
+        call factorial
+        pop local
+        mul rax, local
+        ret
+    base_case:
+        mov rax, 1
+        ret
+    function six_args:
+        mov arg_a, input
+        mov arg_b, real
+        mov arg_c, saved
+        mov arg_d, input
+        mov arg_e, real
+        mov arg_f, saved
+        add arg_b, arg_e
+        mov rax, arg_b
+        add rax, arg_a
+        add rax, arg_c
+        add rax, arg_d
+        add rax, arg_f
+        add rax, 1
+        ret
+    function dynamic_call:
+        mov rax, 0
+        ret
+    function check_unit:
+        mov preserved, 37
+        cmp preserved, 37
+        jne unit_return
+    save_unit:
+        push preserved
+        mov WinPeer.input, 4
+        call WinPeer.get_value
+        pop preserved
+        add preserved, WinPeer.rax
+        mov rax, -17
+        call WinPeer.consume_rax
+        cmp rax, -16
+        je unit_return
+        mov preserved, 0
+    unit_return:
+        mov rax, preserved
+        ret
+    }
+}
