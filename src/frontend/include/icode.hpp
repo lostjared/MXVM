@@ -142,6 +142,7 @@ namespace pascal {
         bool canHandle(const std::string &funcName) const override;
         void generate(CodeGenVisitor &visitor, const std::string &funcName, const std::vector<std::unique_ptr<ASTNode>> &arguments) override;
         bool generateWithResult(CodeGenVisitor &visitor, const std::string &funcName, const std::vector<std::unique_ptr<ASTNode>> &arguments) override;
+        VarType getReturnType(const std::string &funcName) const override;
     };
 
     /** @brief Built-in handler for string library functions (length, copy, concat, etc.) */
@@ -279,6 +280,7 @@ namespace pascal {
         std::unordered_map<std::string, FuncInfo> funcSignatures;
         std::unordered_map<std::string, VarType> varTypes;
         std::unordered_map<int, VarType> slotToType;
+        std::unordered_set<std::string> declaredStringVars;
 
         bool needsEmptyString = false;
         std::string funcLabel(const char *prefix, const std::string &name) { return std::string(prefix) + name; }
@@ -314,6 +316,10 @@ namespace pascal {
 
         void setVarType(const std::string &name, VarType t) { varTypes[name] = t; }
         void setSlotType(int slot, VarType t) { slotToType[slot] = t; }
+        bool isDeclaredString(const std::string &name) const {
+            return declaredStringVars.count(name) ||
+                   declaredStringVars.count(findMangledName(name));
+        }
         bool isStringVar(const std::string &name) const {
             auto t = getVarType(name);
             return t == VarType::STRING || t == VarType::PTR;
@@ -971,6 +977,8 @@ namespace pascal {
                 VarType vt = getTypeFromString(typeName);
                 importedVarTypes[qualifiedName] = vt;
                 setVarType(qualifiedName, vt);
+                if (resolveTypeName(lc(typeName)) == "string")
+                    declaredStringVars.insert(qualifiedName);
             }
         }
 
@@ -1015,6 +1023,7 @@ namespace pascal {
             isUnit = false;
 
             varTypes.clear();
+            declaredStringVars.clear();
             globalArrays.clear();
             auto savedConstants = compileTimeConstants;
             compileTimeConstants.clear();
@@ -1198,7 +1207,8 @@ namespace pascal {
                                 VarType paramType = getTypeFromString(param->type);
                                 std::string incomingReg;
 
-                                if (paramType == VarType::STRING || paramType == VarType::RECORD || isArrayParam) {
+                                if (paramType == VarType::PTR || paramType == VarType::STRING ||
+                                    paramType == VarType::RECORD || isArrayParam) {
                                     if (static_cast<size_t>(ptrParamIndex) < ptrRegisters.size())
                                         incomingReg = ptrRegisters[ptrParamIndex++];
                                     paramType = VarType::PTR;
@@ -1556,7 +1566,7 @@ namespace pascal {
             if (base == "real")
                 return VarType::DOUBLE;
             if (base == "string")
-                return VarType::PTR;
+                return VarType::STRING;
             if (base == "char")
                 return VarType::CHAR;
             if (base == "pointer")

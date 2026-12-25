@@ -6,3 +6,9 @@
 debug_info.txt
 *.o
 !src/frontend/pas/Asteroids/CMakeLists.txt
+!examples/mxvk/mutatris/CMakeLists.txt
+!licenses/DejaVu-Sans.txt
+!licenses/Hack.txt
+!modules/mxvk/CMakeLists.txt
+!tests/CMakeLists.txt
+!tests/fixtures/LinuxFloatMul.s

@@ -146,6 +146,7 @@ static std::optional<std::filesystem::path> find_module_archive(const Args &args
 
 // Prefer the runtime beside the selected MXVM libraries. A build tree also
 // keeps the SDK in a sibling directory of the MXVM install prefix.
+#ifdef __APPLE__
 static std::optional<std::filesystem::path> find_macos_mxvk_runtime_dir(const Args &args) {
     std::error_code error;
     const auto libraries = std::filesystem::weakly_canonical(args.module_path, error);
@@ -174,6 +175,7 @@ static std::string shell_quote_path(const std::filesystem::path &path) {
     }
     return quoted + "'";
 }
+#endif
 
 static void append_module_link_flags(std::ostringstream &command, const Args &args,
                                      const std::set<std::string> &modules, bool msvc,
@@ -296,18 +298,23 @@ Args proc_args(int argc, char **argv) {
         args.target = vm_target::x86_64_windows;
     }
 
-    std::vector<char *> v;
-    int stop = 0;
-    for (int i = 0; i < argc; ++i) {
-        if (std::string(argv[i]) != "--args") {
-            v.push_back(argv[i]);
-        } else {
-            stop = i;
+    // Arguments after `--` belong to the MXVM program, not to mxvmc itself.
+    // Keep `--args` as a compatibility alias for existing invocations.
+    int separator = argc;
+    for (int i = 1; i < argc; ++i) {
+        const std::string argument = argv[i];
+        if (argument == "--" || argument == "--args") {
+            separator = i;
             break;
         }
     }
-    std::vector<std::string> arg_v;
-    for (int i = stop + 1; i < argc; ++i) {
+
+    std::vector<char *> v;
+    v.reserve(static_cast<size_t>(separator));
+    for (int i = 0; i < separator; ++i)
+        v.push_back(argv[i]);
+
+    for (int i = separator + 1; i < argc; ++i) {
         args.argv.push_back(argv[i]);
     }
     mx::Argz<std::string> argz(static_cast<int>(v.size()), v.data());

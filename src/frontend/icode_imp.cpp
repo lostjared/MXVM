@@ -161,6 +161,19 @@ namespace pascal {
                     std::string memLoc = visitor.slotVar(slot);
 
                     auto varType = visitor.getVarType(varName);
+                    auto storeStringInput = [&](const std::string &input) {
+                        std::string length = visitor.allocReg();
+                        visitor.emit_invoke("strlen", {input});
+                        visitor.emit("return " + length);
+                        std::string allocationSize = visitor.allocReg();
+                        visitor.emit2("mov", allocationSize, length);
+                        visitor.emit2("add", allocationSize, "1");
+                        visitor.emit3("realloc", memLoc, "1", allocationSize);
+                        visitor.emit_invoke("strncpy", {memLoc, input, length});
+                        visitor.emit4("store", "0", memLoc, length, "1");
+                        visitor.freeReg(allocationSize);
+                        visitor.freeReg(length);
+                    };
 
                     if (fileInput) {
                         // Read line from file using mxvm_fgets
@@ -171,6 +184,8 @@ namespace pascal {
                             visitor.emit2("to_float", memLoc, retReg);
                         } else if (varType == VarType::INT) {
                             visitor.emit2("to_int", memLoc, retReg);
+                        } else if (visitor.isDeclaredString(varName)) {
+                            storeStringInput(retReg);
                         } else {
                             visitor.emit2("mov", memLoc, retReg);
                         }
@@ -181,10 +196,70 @@ namespace pascal {
                             visitor.emit2("to_float", memLoc, "input_buffer");
                         } else if (varType == VarType::INT) {
                             visitor.emit2("to_int", memLoc, "input_buffer");
+                        } else if (visitor.isDeclaredString(varName)) {
+                            storeStringInput("input_buffer");
                         }
                     }
 
                     visitor.recordLocation(varName, {CodeGenVisitor::ValueLocation::MEMORY, memLoc});
+                } else if (auto arrayNode = dynamic_cast<ArrayAccessNode *>(arg.get())) {
+                    ArrayInfo *info = visitor.getArrayInfoForArrayAccess(arrayNode);
+                    if (!info)
+                        throw std::runtime_error("Error on line " + std::to_string(arg->getLineNumber()) +
+                                                 ": readln array is not declared");
+
+                    const auto valueType = visitor.getExpressionType(arg.get());
+                    if (valueType != VarType::INT && valueType != VarType::DOUBLE)
+                        throw std::runtime_error("Error on line " + std::to_string(arg->getLineNumber()) +
+                                                 ": readln array elements must be integer or real");
+
+                    std::string input;
+                    if (fileInput) {
+                        visitor.emit_invoke("mxvm_fgets", {fileSlot});
+                        input = visitor.allocReg();
+                        visitor.emit("return " + input);
+                    } else {
+                        visitor.emit1("getline", "input_buffer");
+                        input = "input_buffer";
+                    }
+                    std::string value = valueType == VarType::DOUBLE
+                        ? visitor.allocFloatReg() : visitor.allocReg();
+                    visitor.emit2(valueType == VarType::DOUBLE ? "to_float" : "to_int", value, input);
+                    if (fileInput)
+                        visitor.freeReg(input);
+
+                    std::string index = visitor.eval(arrayNode->index.get());
+                    if (visitor.getExpressionType(arrayNode->index.get()) == VarType::DOUBLE) {
+                        std::string intIndex = visitor.allocReg();
+                        visitor.emit2("mov", intIndex, index);
+                        if (visitor.isReg(index) && !visitor.isParmReg(index))
+                            visitor.freeReg(index);
+                        index = intIndex;
+                    }
+                    const auto arrayName = visitor.getArrayNameFromBase(arrayNode->base.get());
+                    std::string elementIndex = visitor.arrayIndex(index, *info, arrayName,
+                        dynamic_cast<VariableNode *>(arrayNode->base.get()) != nullptr);
+                    std::string base;
+                    if (auto array = dynamic_cast<VariableNode *>(arrayNode->base.get())) {
+                        const auto mangled = visitor.findMangledArrayName(array->name);
+                        base = visitor.ensurePtrBase(visitor.storageSymbolFor(mangled));
+                    } else {
+                        throw std::runtime_error("Error on line " + std::to_string(arg->getLineNumber()) +
+                                                 ": readln supports array variables directly");
+                    }
+                    visitor.emit4("store", value, base, elementIndex, std::to_string(info->elementSize));
+                    if (valueType == VarType::DOUBLE) {
+                        if (visitor.isFloatReg(value) && !visitor.isParmReg(value))
+                            visitor.freeFloatReg(value);
+                    } else if (visitor.isReg(value) && !visitor.isParmReg(value)) {
+                        visitor.freeReg(value);
+                    }
+                    if (elementIndex != index && visitor.isReg(index) && !visitor.isParmReg(index))
+                        visitor.freeReg(index);
+                    if (visitor.isReg(elementIndex) && !visitor.isParmReg(elementIndex))
+                        visitor.freeReg(elementIndex);
+                    if (visitor.isReg(base) && !visitor.isParmReg(base))
+                        visitor.freeReg(base);
                 } else {
                     int lineNum = arg->getLineNumber();
                     throw std::runtime_error("Error on line " + std::to_string(lineNum) +
@@ -231,6 +306,15 @@ namespace pascal {
 
     bool StdFunctionHandler::canHandle(const std::string &funcName) const {
         return stdFunctions.find(toLower(funcName)) != stdFunctions.end();
+    }
+
+    VarType StdFunctionHandler::getReturnType(const std::string &funcName) const {
+        const auto name = toLower(funcName);
+        if (name == "argv")
+            return VarType::PTR;
+        if (name == "argc")
+            return VarType::INT;
+        return VarType::UNKNOWN;
     }
 
     void StdFunctionHandler::generate(CodeGenVisitor &visitor, const std::string &funcName,
@@ -308,7 +392,28 @@ namespace pascal {
             "exp", "log", "log10", "sqrt", "pow", "fmod", "ceil", "floor", "fabs",
             "round", "trunc", "hypot"};
 
-        if (floatMathFuncs.find(funcName) != floatMathFuncs.end()) {
+        if (funcName == "argc") {
+            if (!arguments.empty())
+                throw std::runtime_error("Error on line " + std::to_string(lineNum) +
+                                         ": argc requires 0 arguments");
+            visitor.emit_invoke("argc", {});
+            std::string resultReg = visitor.allocReg();
+            visitor.emit("return " + resultReg);
+            visitor.pushValue(resultReg);
+            return true;
+        } else if (funcName == "argv") {
+            if (arguments.size() != 1)
+                throw std::runtime_error("Error on line " + std::to_string(lineNum) +
+                                         ": argv requires 1 argument");
+            std::string index = visitor.eval(arguments[0].get());
+            visitor.emit_invoke("argv", {index});
+            std::string resultReg = visitor.allocReg();
+            visitor.emit("return " + resultReg);
+            visitor.pushValue(resultReg);
+            if (visitor.isReg(index) && !visitor.isParmReg(index))
+                visitor.freeReg(index);
+            return true;
+        } else if (floatMathFuncs.find(funcName) != floatMathFuncs.end()) {
             int requiredArgs = (funcName == "pow" || funcName == "fmod" || funcName == "hypot") ? 2 : 1;
             if (static_cast<int>(arguments.size()) != requiredArgs)
                 throw std::runtime_error("Error on line " + std::to_string(lineNum) +
@@ -961,7 +1066,7 @@ namespace pascal {
 
     bool StringFunctionHandler::canHandle(const std::string &f) const {
         static const std::unordered_set<std::string> funcs = {
-            "length", "pos", "copy", "insert", "delete", "inttostr", "strtoint"};
+            "length", "pos", "copy", "insert", "delete", "inttostr", "realtostr", "strtoint"};
         return funcs.count(toLower(f)) != 0;
     }
 
@@ -969,7 +1074,7 @@ namespace pascal {
         auto f = toLower(f_);
         if (f == "length" || f == "pos" || f == "strtoint")
             return VarType::INT;
-        if (f == "copy" || f == "insert" || f == "delete" || f == "inttostr")
+        if (f == "copy" || f == "insert" || f == "delete" || f == "inttostr" || f == "realtostr")
             return VarType::PTR;
         return VarType::UNKNOWN;
     }
@@ -1026,6 +1131,10 @@ namespace pascal {
             if (a.size() != 1)
                 throw std::runtime_error("inttostr expects 1 arg");
             emitPtrRet("inttostr");
+        } else if (f == "realtostr") {
+            if (a.size() != 1)
+                throw std::runtime_error("realtostr expects 1 arg");
+            emitPtrRet("realtostr");
         } else if (f == "copy") {
             if (a.size() != 3)
                 throw std::runtime_error("copy expects 3 args");

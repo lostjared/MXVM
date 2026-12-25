@@ -1,0 +1,100 @@
+add_executable(mxvm_icode_opt_tests
+    test_icode_opt.cpp
+)
+
+target_link_libraries(mxvm_icode_opt_tests PRIVATE mxvm)
+
+add_test(NAME mxvm_icode_opt_tests COMMAND mxvm_icode_opt_tests)
+get_filename_component(MXVM_TEST_COMPILER_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+set_tests_properties(mxvm_icode_opt_tests PROPERTIES
+    ENVIRONMENT "PATH=$<TARGET_FILE_DIR:mxvm>\;${MXVM_TEST_COMPILER_DIR}"
+)
+
+# Compile every checked-in Pascal example with the mxx built by this tree.
+# Keep this as one test so CTest reports all failures from a single run.
+add_test(NAME mxx_pascal_examples
+    COMMAND ${CMAKE_COMMAND}
+        "-DMXX=$<TARGET_FILE:mxx>"
+        "-DPASCAL_EXAMPLES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../src/frontend/pas"
+        "-DMXVK_EXAMPLES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../examples/mxvk"
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/mxx_pascal_examples"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/mxx_pascal_examples.cmake"
+)
+set_tests_properties(mxx_pascal_examples PROPERTIES
+    ENVIRONMENT "PATH=$<TARGET_FILE_DIR:mxvm>\;${MXVM_TEST_COMPILER_DIR}"
+)
+
+if(NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+    add_test(NAME mxvm_generic_heap_ownership
+        COMMAND ${CMAKE_COMMAND}
+            "-DMXVMC=$<TARGET_FILE:mxvmc>"
+            "-DMXX=$<TARGET_FILE:mxx>"
+            "-DCC=${CMAKE_C_COMPILER}"
+            "-DMODULE_DIR=${PROJECT_BINARY_DIR}"
+            "-DSTRING_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/../modules/string/cstring.c"
+            "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/generic_heap_ownership"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/generic_heap_ownership.cmake"
+    )
+    add_test(NAME mxvm_generic_string_returns
+        COMMAND ${CMAKE_COMMAND}
+            "-DMXVMC=$<TARGET_FILE:mxvmc>"
+            "-DMXX=$<TARGET_FILE:mxx>"
+            "-DCC=${CMAKE_C_COMPILER}"
+            "-DMODULE_DIR=${PROJECT_BINARY_DIR}"
+            "-DSTRING_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/../modules/string/cstring.c"
+            "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/generic_string_returns"
+            "-DTARGET_BACKEND=generic"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/native_string_returns.cmake"
+    )
+endif()
+
+if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    add_test(NAME mxvm_arm64_native_abi
+        COMMAND ${CMAKE_COMMAND}
+            "-DMXVMC=$<TARGET_FILE:mxvmc>"
+            "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/arm64_native_abi"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/arm64_native_abi.cmake"
+    )
+    add_test(NAME mxvm_arm64_heap_ownership
+        COMMAND ${CMAKE_COMMAND}
+            "-DMXVMC=$<TARGET_FILE:mxvmc>"
+            "-DMODULE_DIR=${PROJECT_BINARY_DIR}"
+            "-DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arm64_heap_ownership.mxvm"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/arm64_heap_ownership"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/arm64_heap_ownership.cmake"
+    )
+    add_test(NAME mxvm_arm64_string_returns
+        COMMAND ${CMAKE_COMMAND}
+            "-DMXVMC=$<TARGET_FILE:mxvmc>"
+            "-DMXX=$<TARGET_FILE:mxx>"
+            "-DMODULE_DIR=${PROJECT_BINARY_DIR}"
+            "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/arm64_string_returns"
+            "-DTARGET_BACKEND=macos-arm"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/native_string_returns.cmake"
+    )
+    add_test(NAME mxvm_arm64_mixed_float
+        COMMAND ${CMAKE_COMMAND}
+            "-DMXVMC=$<TARGET_FILE:mxvmc>"
+            "-DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arm64_mixed_float.mxvm"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/arm64_mixed_float"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/arm64_mixed_float.cmake"
+    )
+endif()
+
+if(MINGW AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME mxvm_win64_frames
+        COMMAND ${CMAKE_COMMAND}
+            "-DMXVMC=$<TARGET_FILE:mxvmc>"
+            "-DCC=${CMAKE_C_COMPILER}"
+            "-DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/win64_frames.mxvm"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/win64_frames"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/win64_frames.cmake"
+    )
+    set_tests_properties(mxvm_win64_frames PROPERTIES
+        ENVIRONMENT "PATH=$<TARGET_FILE_DIR:mxvm>\;${MXVM_TEST_COMPILER_DIR}"
+    )
+endif()

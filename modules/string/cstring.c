@@ -137,7 +137,18 @@ char *inttostr(int64_t value) {
     char *buf = (char *)malloc(21);
     if (!buf)
         return NULL;
-    snprintf(buf, 21, "%lld", value);
+    snprintf(buf, 21, "%lld", (long long)value);
+    return buf;
+}
+
+char *realtostr(double value) {
+    int length = snprintf(NULL, 0, "%g", value);
+    if (length < 0)
+        return NULL;
+    char *buf = (char *)malloc((size_t)length + 1);
+    if (!buf)
+        return NULL;
+    snprintf(buf, (size_t)length + 1, "%g", value);
     return buf;
 }
 

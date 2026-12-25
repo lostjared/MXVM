@@ -329,6 +329,10 @@ namespace pascal {
             VarType vType = getTypeFromString(typeName);
             setVarType(varName, vType);
             setSlotType(slot, vType);
+            if (normalizedTypeName == "string") {
+                declaredStringVars.insert(varName);
+                declaredStringVars.insert(mangledName);
+            }
 
             if (!currentFunctionName.empty())
                 currentFuncLocalSlots.push_back(slotVar(slot));
@@ -481,6 +485,8 @@ namespace pascal {
             }
 
             emit3("alloc", sym, std::to_string(elemSize), std::to_string(allocCount));
+            /** @brief Keep named pointer allocations alive until explicit dispose. */
+            allocatedPtrs.erase(sym);
             return;
         }
 
@@ -2662,7 +2668,14 @@ namespace pascal {
             }
 
             if (rt == VarType::STRING || rt == VarType::PTR || rt == VarType::RECORD) {
-                emit2("mov", "arg0", retVal);
+                if (currentFunctionReturnSlot.empty()) {
+                    int slot = newSlotFor("__funcret_" + currentFunctionName);
+                    currentFunctionReturnSlot = slotVar(slot);
+                    setSlotType(slot, VarType::PTR);
+                }
+                emit2("mov", currentFunctionReturnSlot, retVal);
+                if (isTempPtr(retVal) && allocatedPtrs.count(retVal))
+                    escapedTempPtrs.insert(retVal);
             } else if (rt == VarType::DOUBLE) {
                 emit2("mov", "xmm0", retVal);
             } else {
