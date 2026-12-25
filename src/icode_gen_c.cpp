@@ -293,6 +293,13 @@ void Program::generic_generateCode(bool obj, std::ostream &output) {
            "    int result = vprintf(format, args); va_end(args);\n"
            "    return result;\n"
            "}\n\n";
+    out << "static char *mxvm_strncpy(char *destination, const char *source, size_t limit) {\n"
+           "    size_t source_length = strlen(source);\n"
+           "    if (source_length > limit) source_length = limit;\n"
+           "    memcpy(destination, source, source_length);\n"
+           "    destination[source_length] = '\\0';\n"
+           "    return destination;\n"
+           "}\n\n";
     out << "static char *mxvm_strncat(char *destination, const char *source, size_t limit) {\n"
            "    size_t destination_length = strlen(destination);\n"
            "    size_t source_length = strlen(source);\n"
@@ -618,6 +625,7 @@ void Program::generic_generateCode(bool obj, std::ostream &output) {
     struct Join {
         size_t end = 0;
         std::vector<std::string> parts, conversions;
+        std::vector<std::string> part_slots;
         std::set<std::string> temps;
         std::string result;
     };
@@ -654,6 +662,7 @@ void Program::generic_generateCode(bool obj, std::ostream &output) {
                     copy.op2.op != join.result || copy.op3.op != parts[k] || copy.vop.size() != 1 ||
                     copy.vop[0].op != lengths[k] || parts[k] == join.result || scratch.contains(parts[k])) break;
                 join.parts.push_back(c_operand(*this, copy.op3));
+                join.part_slots.push_back(slot(copy.op3.op));
             }
             join.end = j + 1 + parts.size();
             if (join.parts.size() != parts.size() ||
@@ -923,13 +932,20 @@ void Program::generic_generateCode(bool obj, std::ostream &output) {
                 if (!join_step(k) || (j != i && inc[k].op2.op != join.result)) break;
                 const auto &right = inc[k + 2].op2.op;
                 if (temporary(right) && !convert) break;
-                if (j == i) join.parts.push_back(c_operand(*this, inc[k].op2));
+                if (j == i) {
+                    join.parts.push_back(c_operand(*this, inc[k].op2));
+                    join.part_slots.push_back(slot(inc[k].op2.op));
+                }
                 if (convert) {
                     if (inc[k].op2.op == right || join.temps.contains(inc[j].op2.op)) break;
                     join.temps.insert(right);
                     join.parts.push_back("mxv_part_" + std::to_string(join.conversions.size()));
+                    join.part_slots.emplace_back();
                     join.conversions.push_back(c_operand(*this, inc[j].op2));
-                } else join.parts.push_back(c_operand(*this, inc[k + 2].op2));
+                } else {
+                    join.parts.push_back(c_operand(*this, inc[k + 2].op2));
+                    join.part_slots.push_back(slot(inc[k + 2].op2.op));
+                }
                 join.result = inc[k + 7].op1.op;
                 join.temps.insert(join.result);
                 j = k + 10;
@@ -1654,8 +1670,13 @@ static char *mxv_join(const char *const *parts, size_t *lengths, size_t count) {
             for (size_t k = 0; k < join.conversions.size(); ++k)
                 out << "char *mxv_part_" << k << " = inttostr(" << join.conversions[k] << ");\n";
             out << "const char *mxv_parts[] = {";
-            for (size_t k = 0; k < join.parts.size(); ++k)
-                out << (k ? ", " : "") << join.parts[k];
+            for (size_t k = 0; k < join.parts.size(); ++k) {
+                const auto &source = join.part_slots[k];
+                const bool integer_storage = vars.contains(source)
+                    ? (local_types[r].contains(source) ? local_types[r].at(source) : scalar_type(source)) == "int64_t"
+                    : !source.empty() && isVariable(source) && getVariable(source).type == VarType::VAR_INTEGER;
+                out << (k ? ", " : "") << (integer_storage ? "(const char *)(uintptr_t)" : "") << join.parts[k];
+            }
             out << "};\nsize_t mxv_lengths[" << join.parts.size() << "];\n"
                 << c_name(getMangledName(join.result)) << " = mxv_replace_owned(&mxv_owned" << join.result
                 << ", mxv_join(mxv_parts, mxv_lengths, " << join.parts.size() << "));\n";
@@ -1779,17 +1800,31 @@ static char *mxv_join(const char *const *parts, size_t *lengths, size_t count) {
             }
             const auto type = getVariable(instruction.op1.op).type;
             const auto &destination = getVariable(instruction.op1.op);
+            const auto source_type = operand_type(*this, instruction.op2);
+            const auto source_key = slot(instruction.op2.op);
+            const std::string source_storage = vars.contains(source_key)
+                ? (local_types[r].contains(source_key) ? local_types[r].at(source_key) : scalar_type(source_key))
+                : c_type(source_type);
+            const std::string target_storage = vars.contains(key) ? storage_type(key) : c_type(type);
+            const bool source_pointer = source_storage.find('*') != std::string::npos;
+            const bool target_pointer = target_storage.find('*') != std::string::npos;
             if ((strings.contains(slot(instruction.op1.op)) || local_types[r].contains(slot(instruction.op1.op))) &&
                 (operand_type(*this, instruction.op2) == VarType::VAR_STRING ||
-                 operand_type(*this, instruction.op2) == VarType::VAR_POINTER))
+                 operand_type(*this, instruction.op2) == VarType::VAR_POINTER) && source_pointer)
                 out << dst() << " = " << value(instruction.op2) << ";\n";
-            else if (type == operand_type(*this, instruction.op2) && (type == VarType::VAR_INTEGER || type == VarType::VAR_FLOAT))
+            else if (type == source_type && target_storage == source_storage &&
+                     (type == VarType::VAR_INTEGER || type == VarType::VAR_FLOAT))
                 out << dst() << " = " << value(instruction.op2, type) << ";\n";
             else if (type == VarType::VAR_STRING && destination.var_value.buffer_size > 0)
-                out << "strncpy(" << dst() << ", " << value(instruction.op2, type) << ", " << destination.var_value.buffer_size - 1
-                    << "); " << dst() << "[" << destination.var_value.buffer_size - 1 << "] = 0;\n";
-            else
-                out << dst() << " = (" << c_type(type) << ")" << value(instruction.op2, type) << ";\n";
+                out << "mxvm_strncpy(" << dst() << ", " << value(instruction.op2, type) << ", " << destination.var_value.buffer_size - 1
+                    << ");\n";
+            else {
+                out << dst() << " = (" << target_storage << ")";
+                if ((target_storage == "int64_t" && source_pointer) ||
+                    (target_pointer && source_storage == "int64_t"))
+                    out << "(uintptr_t)";
+                out << value(instruction.op2, type) << ";\n";
+            }
             break;
         }
         case ADD: case SUB: case MUL: case DIV: case MOD: {
@@ -2112,7 +2147,7 @@ static char *mxv_join(const char *const *parts, size_t *lengths, size_t count) {
             }
             const auto type = operand_type(*this, instruction.op1);
             if (type == VarType::VAR_FLOAT) out << "mxv_stack[mxv_sp++].f = " << value(instruction.op1, type) << ";\n";
-            else if (type == VarType::VAR_POINTER || type == VarType::VAR_EXTERN || type == VarType::VAR_STRING) out << "mxv_stack[mxv_sp++].p = (void *)" << value(instruction.op1, type) << ";\n";
+            else if (type == VarType::VAR_POINTER || type == VarType::VAR_EXTERN || type == VarType::VAR_STRING) out << "mxv_stack[mxv_sp++].p = (void *)(uintptr_t)" << value(instruction.op1, type) << ";\n";
             else out << "mxv_stack[mxv_sp++].i = " << value(instruction.op1, type) << ";\n";
             break;
         }
@@ -2147,7 +2182,7 @@ static char *mxv_join(const char *const *parts, size_t *lengths, size_t count) {
             const auto type = operand_type(*this, instruction.op1);
             const auto slot = "mxv_stack[(size_t)" + value(instruction.op2) + "]";
             if (type == VarType::VAR_FLOAT) out << slot << ".f = " << value(instruction.op1, type) << ";\n";
-            else if (type == VarType::VAR_POINTER || type == VarType::VAR_EXTERN || type == VarType::VAR_STRING) out << slot << ".p = (void *)" << value(instruction.op1, type) << ";\n";
+            else if (type == VarType::VAR_POINTER || type == VarType::VAR_EXTERN || type == VarType::VAR_STRING) out << slot << ".p = (void *)(uintptr_t)" << value(instruction.op1, type) << ";\n";
             else out << slot << ".i = " << value(instruction.op1, type) << ";\n";
             break;
         }
@@ -2176,7 +2211,7 @@ static char *mxv_join(const char *const *parts, size_t *lengths, size_t count) {
             const auto &destination = getVariable(instruction.op1.op);
             out << "{ char mxv_line[4096]; if (fgets(mxv_line, sizeof(mxv_line), stdin)) { size_t mxv_k = 0; while (mxv_line[mxv_k] != 0 && mxv_line[mxv_k] != '\\n') ++mxv_k; mxv_line[mxv_k] = 0; ";
             if (destination.type == VarType::VAR_STRING && destination.var_value.buffer_size > 0)
-                out << "strncpy(" << dst() << ", mxv_line, " << destination.var_value.buffer_size - 1 << "); " << dst() << "[" << destination.var_value.buffer_size - 1 << "] = 0;";
+                out << "mxvm_strncpy(" << dst() << ", mxv_line, " << destination.var_value.buffer_size - 1 << ");";
             else {
                 if (dest_owned) {
                     release(key);
@@ -2209,7 +2244,7 @@ static char *mxv_join(const char *const *parts, size_t *lengths, size_t count) {
                 inc[index + 1].instruction == PRINT && literal(inc[index + 1].op1.op, "%s") &&
                 instruction_args(inc[index + 1]).size() == 1 && string_arg(inc[index + 1].op2) && inc[index + 2].instruction == PRINT &&
                 instruction_args(inc[index + 2]).empty() && literal(inc[index + 2].op1.op, "\n")) {
-                out << "printf(\"%s%s\\n\", (const char *)" << value(args[0]) << ", (const char *)"
+                out << "printf(\"%s%s\\n\", (const char *)(uintptr_t)" << value(args[0]) << ", (const char *)(uintptr_t)"
                     << value(inc[index + 1].op2) << ");\n";
                 index += 2;
             } else if (args.size() == 1 && (operand_type(*this, args.front()) == VarType::VAR_STRING ||
@@ -2281,6 +2316,7 @@ static char *mxv_join(const char *const *parts, size_t *lengths, size_t count) {
             const auto native = native_signatures.find(function);
             const auto symbol = native != native_signatures.end() && native->second.link_name
                 ? native->second.link_name : function == "abs" ? "llabs"
+                : function == "strncpy" ? "mxvm_strncpy"
                 : function == "strncat" ? "mxvm_strncat" : function;
             const auto return_slot = native != native_signatures.end() ? native->second.return_slot
                 : c_math_functions.contains(function) ? "f" : c_library_results.at(function);
@@ -2303,11 +2339,11 @@ static char *mxv_join(const char *const *parts, size_t *lengths, size_t count) {
                         (local_types[r].contains(slot(dest)) || strings.contains(slot(dest)) ||
                          (native != native_signatures.end() && std::string_view(native->second.result) == "char *")))) {
                         out << "(" << c_type(type) << ")";
-                        if (ptr || (return_slot && *return_slot == 'p')) out << "(intptr_t)";
+                        if (ptr || (return_slot && *return_slot == 'p')) out << "(uintptr_t)";
                     }
                 } else out << "(void)";
             } else if (return_slot && *return_slot == 'p')
-                out << "mxv_rax_i = (int64_t)(intptr_t)";
+                out << "mxv_rax_i = (int64_t)(uintptr_t)";
             else if (return_slot)
                 out << "mxv_rax_" << return_slot << " = ";
             const auto arg_values = arguments.find(static_cast<size_t>(&instruction - inc.data()));
@@ -2340,7 +2376,15 @@ static char *mxv_join(const char *const *parts, size_t *lengths, size_t count) {
                         ((function == "strlen" || function == "puts") && arg == 0) ||
                         ((function == "strncpy" || function == "strncat" || function == "strcmp" ||
                           function == "strncmp") && arg < 2) || arg == format_at;
-                    if (text && operand_type(*this, source) == VarType::VAR_INTEGER && isVariable(source.op))
+                    // VM pointers may be carried in integer or void-pointer
+                    // slots. Native text APIs still need an explicit cast at
+                    // the ABI boundary: C accepts void * conversions, but
+                    // em++ compiles these generated .c files as C++, where
+                    // strlen/strncpy reject an untyped void pointer.
+                    const auto source_type = operand_type(*this, source);
+                    if (text && (source_type == VarType::VAR_INTEGER ||
+                                 source_type == VarType::VAR_POINTER ||
+                                 source_type == VarType::VAR_EXTERN))
                         out << (parameter.find("const char *") != std::string::npos ||
                                 function == "strlen" || function == "puts" || arg == format_at ||
                                 arg == 1 || function == "strcmp" || function == "strncmp"
@@ -2475,6 +2519,7 @@ static char *mxv_join(const char *const *parts, size_t *lengths, size_t count) {
         }
         if ((line.starts_with("static inline int64_t mxv_signed(") && counts["mxv_signed"] == 1) ||
             (line.starts_with("static int mxv_printf(") && counts["mxv_printf"] == 1) ||
+            (line.starts_with("static char *mxvm_strncpy(") && counts["mxvm_strncpy"] == 1) ||
             (line.starts_with("static char *mxvm_strncat(") && counts["mxvm_strncat"] == 1)) {
             while (i < source.size() && source[i] != "}") ++i;
             continue;

@@ -332,6 +332,15 @@ namespace pascal {
             if (normalizedTypeName == "string") {
                 declaredStringVars.insert(varName);
                 declaredStringVars.insert(mangledName);
+                if (!currentFunctionName.empty()) {
+                    int ownerSlot = newSlotFor(mangledName + "__owned_string");
+                    setSlotType(ownerSlot, VarType::PTR);
+                    const std::string owner = slotVar(ownerSlot);
+                    updateDataSectionInitialValue(owner, "ptr", "null");
+                    emit2("mov", owner, "0");
+                    localStringOwners[slotVar(slot)] = owner;
+                    currentFuncLocalSlots.push_back(owner);
+                }
             }
 
             if (!currentFunctionName.empty())
@@ -2334,11 +2343,27 @@ namespace pascal {
         } else {
             std::string mangled = findMangledName(varName);
             auto it = varSlot.find(mangled);
+            const std::string dest = it != varSlot.end() ? slotVar(it->second) : mangled;
+            auto owner = localStringOwners.find(dest);
+            const bool selfAssignment = dynamic_cast<VariableNode *>(node.expression.get()) &&
+                lc(dynamic_cast<VariableNode *>(node.expression.get())->name) == lc(varName);
+            const bool transfersHeapString = owner != localStringOwners.end() &&
+                !selfAssignment && isTempPtr(rhs) && allocatedPtrs.count(rhs);
+            std::string storedRhs = rhs;
+            if (owner != localStringOwners.end() && !selfAssignment) {
+                emit1("free", owner->second);
+                if (transfersHeapString) {
+                    emit2("mov", owner->second, rhs);
+                    emit2("mov", rhs, "0");
+                    storedRhs = owner->second;
+                    heapStringOwners.insert(owner->second);
+                }
+            }
             if (it != varSlot.end()) {
-                emit2("mov", slotVar(it->second), rhs);
+                emit2("mov", slotVar(it->second), storedRhs);
                 recordLocation(varName, {ValueLocation::MEMORY, slotVar(it->second)});
             } else {
-                emit2("mov", mangled, rhs);
+                emit2("mov", mangled, storedRhs);
                 recordLocation(varName, {ValueLocation::MEMORY, mangled});
             }
         }
