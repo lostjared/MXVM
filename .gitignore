@@ -10,5 +10,7 @@ debug_info.txt
 !licenses/DejaVu-Sans.txt
 !licenses/Hack.txt
 !modules/mxvk/CMakeLists.txt
+!modules/mxvk_gl/CMakeLists.txt
+!modules/mxvk_gl/shell.html
 !tests/CMakeLists.txt
 !tests/fixtures/LinuxFloatMul.s
