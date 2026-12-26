@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(mxvm LANGUAGES C CXX VERSION 2.1.1)
+project(mxvm LANGUAGES C CXX VERSION 2.2.0)
 
 # Ninja and Makefile generators use one configuration. Release is the useful
 # default for installed compiler tools when callers do not provide a build
@@ -51,6 +51,36 @@ option(WITH_SDL "Build with SDL module support" OFF)
 
 # Use the configured install layout for runtime discovery as well.
 include(GNUInstallDirs)
+
+if(NOT EMSCRIPTEN)
+    find_package(unofficial-libffi CONFIG QUIET)
+    if(TARGET unofficial::libffi::libffi)
+        set(mxvm_ffi_target unofficial::libffi::libffi)
+    else()
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND AND NOT LibFFI_INCLUDE_DIR AND NOT LibFFI_LIBRARY)
+            pkg_check_modules(LIBFFI QUIET IMPORTED_TARGET libffi)
+        endif()
+        if(TARGET PkgConfig::LIBFFI)
+            set(mxvm_ffi_target PkgConfig::LIBFFI)
+        else()
+            if(APPLE)
+                execute_process(COMMAND xcrun --show-sdk-path
+                    OUTPUT_VARIABLE mxvm_apple_sdk OUTPUT_STRIP_TRAILING_WHITESPACE)
+            endif()
+            find_path(LibFFI_INCLUDE_DIR ffi.h HINTS "${mxvm_apple_sdk}/usr/include/ffi" PATH_SUFFIXES ffi)
+            find_library(LibFFI_LIBRARY NAMES ffi libffi HINTS "${mxvm_apple_sdk}/usr/lib")
+            if(NOT LibFFI_INCLUDE_DIR OR NOT LibFFI_LIBRARY)
+                message(FATAL_ERROR "MXVM requires the libffi development library and headers.")
+            endif()
+            add_library(mxvm_libffi UNKNOWN IMPORTED)
+            set_target_properties(mxvm_libffi PROPERTIES
+                IMPORTED_LOCATION "${LibFFI_LIBRARY}"
+                INTERFACE_INCLUDE_DIRECTORIES "${LibFFI_INCLUDE_DIR}")
+            set(mxvm_ffi_target mxvm_libffi)
+        endif()
+    endif()
+endif()
 
 # MXVK is a runtime-compatible optional module.  Enable it automatically when
 # an installed ls-C/MXVK runtime is discoverable, while allowing projects to
