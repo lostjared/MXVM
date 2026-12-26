@@ -1,0 +1,6 @@
+/build/
+/*.mxvm
+/*.mx
+/scores.dat
+!/CMakeLists.txt
+!/assets/Hack-LICENSE.txt
