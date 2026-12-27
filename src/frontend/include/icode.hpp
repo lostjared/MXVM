@@ -8,6 +8,8 @@
 #include "ast.hpp"
 #include <algorithm>
 #include <cctype>
+#include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <map>
 #include <limits>
@@ -272,13 +274,13 @@ namespace pascal {
             return (isFunc ? "FUNC_" : "PROC_") + mangleWithScope(currentScope, parentScope);
         }
 
-        /** @brief Describes a user-declared function's parameter and return types */
-        struct FuncInfo {
-            std::vector<VarType> paramTypes;            ///< parameter types in order
-            VarType returnType = VarType::UNKNOWN;      ///< return type
-        };
+        std::unordered_map<std::string, VarType> functionReturnTypes;
+        std::unordered_map<std::string, std::vector<VarType>> parameterTypes;
+        std::vector<std::string> saveCallerRegisters(const std::vector<std::string> &arguments);
+        void registerParameters(const std::string &name, const std::vector<std::unique_ptr<ASTNode>> &parameters);
+        std::vector<std::string> prepareCallArguments(const std::string &name, bool isProc,
+            const std::vector<std::unique_ptr<ASTNode>> &arguments, std::vector<std::string> &values);
 
-        std::unordered_map<std::string, FuncInfo> funcSignatures;
         std::unordered_map<std::string, VarType> varTypes;
         std::unordered_map<int, VarType> slotToType;
         std::unordered_set<std::string> declaredStringVars;
@@ -405,8 +407,8 @@ namespace pascal {
             return "v" + std::to_string(slot);
         }
 
-        std::string allocReg() {
-            for (size_t i = 1; i < regInUse.size(); ++i)
+        std::string allocReg(size_t first = 1) {
+            for (size_t i = first; i < regInUse.size(); ++i)
                 if (!regInUse[i]) {
                     regInUse[i] = true;
                     return registers[i];
@@ -428,8 +430,8 @@ namespace pascal {
             ptrRegInUse[i] = true;
             return ptrRegisters[i];
         }
-        std::string allocFloatReg() {
-            for (size_t i = 0; i < floatRegInUse.size(); ++i) {
+        std::string allocFloatReg(size_t first = 0) {
+            for (size_t i = first; i < floatRegInUse.size(); ++i) {
                 if (!floatRegInUse[i]) {
                     floatRegInUse[i] = true;
                     return floatRegisters[i];
@@ -439,6 +441,12 @@ namespace pascal {
             size_t newIndex = floatRegisters.size() - 1;
             floatRegInUse[newIndex] = true;
             return floatRegisters[newIndex];
+        }
+
+        std::string floatParameterRegister(size_t index) {
+            while (index >= floatRegisters.size())
+                expandFloatRegisters();
+            return floatRegisters[index];
         }
 
         void expandFloatRegisters() {
@@ -461,6 +469,7 @@ namespace pascal {
                     regInUse[i] = false;
                     return;
                 }
+            freeFloatReg(reg);
             freePtrReg(reg);
             releaseTempPtr(reg);
         }
@@ -1114,8 +1123,7 @@ namespace pascal {
                                 std::string incomingReg;
 
                                 if (declType == VarType::DOUBLE) {
-                                    if (floatParamIndex < floatRegisters.size())
-                                        incomingReg = floatRegisters[floatParamIndex++];
+                                    incomingReg = floatParameterRegister(floatParamIndex++);
                                 } else if (declType == VarType::PTR || declType == VarType::STRING ||
                                            declType == VarType::RECORD || isArrayParam) {
                                     useType = VarType::PTR;
@@ -1227,8 +1235,7 @@ namespace pascal {
                                         incomingReg = ptrRegisters[ptrParamIndex++];
                                     paramType = VarType::PTR;
                                 } else if (paramType == VarType::DOUBLE) {
-                                    if (static_cast<size_t>(floatParamIndex) < floatRegisters.size())
-                                        incomingReg = floatRegisters[floatParamIndex++];
+                                    incomingReg = floatParameterRegister(floatParamIndex++);
                                 } else {
                                     if (static_cast<size_t>(intParamIndex) < registers.size())
                                         incomingReg = registers[intParamIndex++];
@@ -1776,9 +1783,9 @@ namespace pascal {
                 auto handler = builtinRegistry.findHandler(fnLower);
                 if (handler)
                     return handler->getReturnType(fnLower);
-                auto it = funcSignatures.find(funcCall->name);
-                if (it != funcSignatures.end())
-                    return it->second.returnType;
+                auto it = functionReturnTypes.find(funcCall->name);
+                if (it != functionReturnTypes.end())
+                    return it->second;
             }
             if (auto fieldNode = dynamic_cast<FieldAccessNode *>(node)) {
                 std::string recType = getVarRecordTypeNameFromExpr(fieldNode->recordExpr.get());
@@ -1816,6 +1823,19 @@ namespace pascal {
                 }
             }
             if (auto b = dynamic_cast<BinaryOpNode *>(node)) {
+                switch (b->operator_) {
+                case BinaryOpNode::DIVIDE:
+                    return VarType::DOUBLE;
+                case BinaryOpNode::EQUAL:
+                case BinaryOpNode::NOT_EQUAL:
+                case BinaryOpNode::LESS:
+                case BinaryOpNode::LESS_EQUAL:
+                case BinaryOpNode::GREATER:
+                case BinaryOpNode::GREATER_EQUAL:
+                    return VarType::BOOL;
+                default:
+                    break;
+                }
                 VarType lt = getExpressionType(b->left.get());
                 VarType rt = getExpressionType(b->right.get());
                 if (b->operator_ == BinaryOpNode::PLUS) {
@@ -1933,7 +1953,7 @@ namespace pascal {
                     default:
                         throw std::runtime_error("Unsupported operator for floats in constant expression.");
                     }
-                    return std::to_string(result);
+                    return formatFoldedReal(result);
                 } else {
                     long long result = 0;
                     if (!tryFoldInteger(binOp->operator_, toI(L), toI(R), result))
@@ -1948,7 +1968,7 @@ namespace pascal {
                 double dv = std::stod(v);
                 switch (un->operator_) {
                 case UnaryOpNode::MINUS:
-                    return std::to_string(-dv);
+                    return formatFoldedReal(-dv);
                 case UnaryOpNode::PLUS:
                     return v;
                 default:
@@ -2102,6 +2122,20 @@ namespace pascal {
             return false;
         }
 
+        // Emit the shortest round-tripping decimal, keeping integral reals typed as real.
+        static std::string formatFoldedReal(double value) {
+            if (!std::isfinite(value))
+                throw std::runtime_error("non-finite real constant");
+            char buffer[512];
+            auto [end, error] = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed);
+            if (error != std::errc{})
+                throw std::runtime_error("cannot format real constant");
+            std::string literal(buffer, end);
+            if (literal.find('.') == std::string::npos)
+                literal += ".0";
+            return literal;
+        }
+
         std::string foldNumeric(ASTNode *n) {
             if (!n)
                 return "";
@@ -2124,16 +2158,16 @@ namespace pascal {
                 };
                 switch (bin->operator_) {
                 case BinaryOpNode::PLUS:
-                    return (isFloatLiteral(L) || isFloatLiteral(R)) ? std::to_string(toD(L) + toD(R)) : std::to_string(toI(L) + toI(R));
+                    return (isFloatLiteral(L) || isFloatLiteral(R)) ? formatFoldedReal(toD(L) + toD(R)) : std::to_string(toI(L) + toI(R));
                 case BinaryOpNode::MINUS:
-                    return (isFloatLiteral(L) || isFloatLiteral(R)) ? std::to_string(toD(L) - toD(R)) : std::to_string(toI(L) - toI(R));
+                    return (isFloatLiteral(L) || isFloatLiteral(R)) ? formatFoldedReal(toD(L) - toD(R)) : std::to_string(toI(L) - toI(R));
                 case BinaryOpNode::MULTIPLY:
-                    return (isFloatLiteral(L) || isFloatLiteral(R)) ? std::to_string(toD(L) * toD(R)) : std::to_string(toI(L) * toI(R));
+                    return (isFloatLiteral(L) || isFloatLiteral(R)) ? formatFoldedReal(toD(L) * toD(R)) : std::to_string(toI(L) * toI(R));
                 case BinaryOpNode::DIVIDE: {
                     double rv = toD(R);
                     if (rv == 0.0)
                         throw std::runtime_error("division by zero");
-                    return std::to_string(toD(L) / rv);
+                    return formatFoldedReal(toD(L) / rv);
                 }
                 case BinaryOpNode::DIV: {
                     long long ri = toI(R);
