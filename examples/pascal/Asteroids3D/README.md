@@ -6,7 +6,7 @@ vector math and shared types, `AsteroidsRound.pas` owns the 60 Hz simulation,
 `AsteroidsCamera.pas` handles the chase and cockpit cameras and projects the
 cannon sight, and `AsteroidsDisplay.pas` draws the scene and HUD. `asteroids3d.pas` handles
 input, audio, and the console. The flight model includes automatic return
-to the asteroid field, split rocks, a cannon that overheats, five lives, and
+to the asteroid field, split rocks, a burst cannon, five lives, and
 a 270-second round.
 
 ## Vulkan
@@ -94,14 +94,12 @@ set `MXX_EXECUTABLE`, `MXVMC_EXECUTABLE`, and `MXVM_HOST_LIBRARY_DIR` at configu
 | Action | Keyboard and mouse | Gamepad |
 | --- | --- | --- |
 | Skip intro | Enter or Space | South |
-| Restart from the end screen | Enter or keypad Enter | South or Start |
+| Restart from the end screen | Space, Enter or keypad Enter | South or Start |
 | Restart during flight | Console command `restart` | East |
 | Randomize the field during flight | Enter | |
-| Yaw | Left and Right | Left stick horizontal or D-pad Left and Right |
-| Pitch | W and S | Right stick vertical |
-| Roll | A and D | Right stick horizontal |
-| Adjust speed | Up and Down | Shoulder buttons or D-pad Up and Down |
-| Fire | Space | South or right trigger |
+| Steer | WASD or arrow keys | Left stick |
+| Boost / brake | E / Q | Left / right shoulder or D-pad Up / Down |
+| Fire | Space or left mouse button | South or right trigger |
 | Toggle debug HUD | F1 | West |
 | Invert pitch | F2 | North |
 | Console | F3 | |
@@ -110,9 +108,21 @@ set `MXX_EXECUTABLE`, `MXVMC_EXECUTABLE`, and `MXVM_HOST_LIBRARY_DIR` at configu
 | Toggle CRT filter | F8 | |
 | Quit | Escape | Back |
 
+Drag the left thumbstick to steer on touchscreens. Push farther for sharper
+turns. Hold **Fire** with the other thumb to shoot while steering. Tap **Fire**
+to skip the intro or restart from the end screen. **Boost** and **Brake**
+change speed while held. Release them to return to cruising speed.
+
+With a mouse, hold the left button to shoot and drag from the press point to
+steer. The ship banks into turns and levels its wings when you let go. On a
+gamepad, the right stick can also bank the ship and aim vertically. D-pad
+Left and Right turn the ship.
+
 In mouse-look mode, move the pointer over the game to steer, use W and S
-for throttle, and left-click to fire. Release fire for three seconds to
-cool an overheated cannon. The console pauses flight. Use `status`, `intro`,
+for throttle, A and D to bank, and left-click to fire. Hold fire for continuous five-shot bursts.
+Missed shots fade during their last half-second and expire after three seconds.
+
+The console pauses flight. Use `status`, `intro`,
 `play`, `restart`, `debug`, `controls` (invert pitch), `input` (mouse look),
 `camera`, `crt`, `about`, or `quit`. The red sight turns blue when an
 asteroid is in range along the firing line.
