@@ -586,6 +586,7 @@ namespace mxvm {
          * @param out Assembly output stream
          * @param name Callee function name
          * @param args Argument operand list
+         * @param extend_result Sign-extend signed MXVK int results from EAX to RAX.
          */
         void x64_generateFunctionCall(std::ostream &out, const std::string &name, std::vector<Operand> &args,
                                       bool extend_result = true);
@@ -593,6 +594,7 @@ namespace mxvm {
         /** @brief Generate a Win64 dynamic invoke call
          * @param out Assembly output stream
          * @param op Operand list
+         * @param extend_result Sign-extend signed MXVK int results from EAX to RAX.
          */
         void x64_generateInvokeCall(std::ostream &out, std::vector<Operand> &op, bool extend_result = true);
 
@@ -691,6 +693,7 @@ namespace mxvm {
         size_t x64_call_area_size = 0;
         bool x64_call_area_reserved = false;
 
+        /** @brief Assign Win64 integer registers and record the nonvolatile saves. */
         void x64_analyzeRegAlloc(size_t first, size_t end, bool leaf);
         std::unordered_set<size_t> x64_planFrame(size_t first, size_t end, bool main_entry, bool uses_std,
                                               const std::vector<std::vector<std::string>> &targets);
@@ -742,13 +745,16 @@ namespace mxvm {
         /** @{ */
         std::unordered_map<std::string, std::string> sysv_reg_vars;  ///< SysV variable-to-register mapping
         std::vector<std::string> sysv_reg_save_order;
+        bool sysv_private_main = false;  ///< No named slots shared with callees
         unsigned sysv_sp_mod16 = 0;
 
         /** @brief Emit a platform-aware aligned call sequence. */
         void sysv_emitAlignedCall(std::ostream &out, const std::string &symbol);
 
-        /** @brief Analyze variable usage and assign System V callee-saved registers
+        /** @brief Assign System V integer registers according to call liveness
          * @param uses_std_module true if the program uses the std module
+         * @param begin First instruction index to analyze (inclusive).
+         * @param end Instruction index past the analysis range (exclusive).
          */
         void sysv_analyzeRegAlloc(bool uses_std_module, size_t begin, size_t end);
 
