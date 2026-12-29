@@ -48,6 +48,7 @@ else()
 endif()
 
 option(WITH_SDL "Build with SDL module support" OFF)
+option(WITH_GFX "Build the MXVM bridge to the ls-C graphics runtime" ON)
 
 # Use the configured install layout for runtime discovery as well.
 include(GNUInstallDirs)
@@ -280,6 +281,44 @@ add_compile_definitions()
 add_subdirectory(src/vm)
 add_subdirectory(src/html_gen)
 add_subdirectory(src/frontend)
+if(NOT EMSCRIPTEN)
+    set(WITH_LSC "AUTO" CACHE STRING "Build lsc2mxvm with the MXParser SDK (AUTO, ON, OFF)")
+    set_property(CACHE WITH_LSC PROPERTY STRINGS AUTO ON OFF)
+    string(TOUPPER "${WITH_LSC}" mxvm_lsc_mode)
+    if(NOT mxvm_lsc_mode MATCHES "^(AUTO|ON|OFF)$")
+        message(FATAL_ERROR "WITH_LSC must be AUTO, ON or OFF")
+    endif()
+    if(NOT mxvm_lsc_mode STREQUAL "OFF")
+        add_subdirectory(src/cfrontend)
+        if(TARGET lsc2mxvm)
+            add_subdirectory(modules/lsc)
+            add_dependencies(lsc2mxvm mxvm_lsc mxvm_std mxvm_io mxvm_string)
+        endif()
+    endif()
+    include(modules/sdk_bridge.cmake)
+    add_subdirectory(modules/cstd)
+    if(TARGET lsc2mxvm)
+        add_dependencies(lsc2mxvm mxvm_cstd)
+    endif()
+    if(WITH_GFX)
+        add_subdirectory(modules/gfx)
+        if(TARGET lsc2mxvm)
+            add_dependencies(lsc2mxvm mxvm_gfx)
+        endif()
+    endif()
+endif()
+
+# Clang cannot link GCC-only LTO objects. Keep the native code alongside
+# GCC's optimization data in archives consumed by mxvmc --target llvm.
+if(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    foreach(module IN ITEMS std io string sdl mxvk lsc cstd gfx)
+        if(TARGET mxvm_${module}_static)
+            target_compile_options(mxvm_${module}_static PRIVATE
+                "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANG_AND_ID:C,GNU>>:-ffat-lto-objects>"
+                "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANG_AND_ID:CXX,GNU>>:-ffat-lto-objects>")
+        endif()
+    endforeach()
+endif()
 if(WITH_ASTEROIDS)
     set(MXVM_ASTEROIDS_BYTECODE "${MXVM_ASTEROIDS_ASSET_DIR}/Asteroids.mx")
     if(WIN32)
@@ -314,6 +353,7 @@ endif()
 # self-contained and can be used as a project/template directory.  Copy the
 # complete trees because the examples use companion assets such as fonts and
 # bitmaps in addition to their source files.
+install(FILES licenses/Hack.txt licenses/DejaVu-Sans.txt DESTINATION licenses)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/mxvm_src/
     DESTINATION examples/mxvm)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/src/frontend/pas/
@@ -344,6 +384,10 @@ if(WITH_MXVK)
         DESTINATION examples/mxvk/data)
 endif()
 
+if(WIN32)
+    install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/scripts/init-mx.ps1
+        DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 if(MSVC)
     set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION ${CMAKE_INSTALL_BINDIR})
     include(InstallRequiredSystemLibraries)

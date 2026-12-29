@@ -61,19 +61,19 @@ digraph pipeline {
 ## Building
 
 ```bash
-git clone https://github.com/lostjared/MXVM.git
-cd MXVM && mkdir build && cd build
-cmake .. && make -j$(nproc)
+# From the MasterX_System repository root
+cmake -S compiler/MXVM -B build/mxvm -DCMAKE_BUILD_TYPE=Release
+cmake --build build/mxvm --config Release
 ```
 
-Requires a C++20 compiler and CMake 3.10 or later. The WebAssembly target uses Emscripten.
+Requires a C++20 compiler and CMake 3.16 or later. The WebAssembly target uses Emscripten.
 
 To build the optional `sdl` module, install the SDL3 and SDL3_ttf development
-libraries. Configure with `-DWITH_SDL=ON` from the `build` directory.
+libraries. Add `-DWITH_SDL=ON` when configuring the build.
 
 ```bash
-cmake .. -DWITH_SDL=ON
-cmake --build .
+cmake -S compiler/MXVM -B build/mxvm -DWITH_SDL=ON
+cmake --build build/mxvm --config Release
 ```
 
 On Linux, CMake finds the SDL libraries through `pkg-config`. On macOS and
@@ -92,6 +92,8 @@ Windows, it uses the SDL3 and SDL3_ttf CMake package files.
 | **Compile with the default x86-64 target** | `mxvmc program.mxvm --path /usr/local/lib --action compile` |
 | **Translate to portable C** | `mxvmc program.mxvm --action translate --target generic -o program.c` |
 | **Compile via portable C** | `mxvmc program.mxvm --action compile --target generic` |
+| **Translate to LLVM IR** | `mxvmc program.mxvm --action translate --target llvm -o program.ll` |
+| **Compile via LLVM** | `mxvmc program.mxvm --action compile --target llvm` |
 | **Translate to macOS ARM64 assembly** | `mxvmc program.mxvm --action translate --target macos-arm` |
 | **Compile for macOS ARM64** | `mxvmc program.mxvm --action compile --target macos-arm` |
 
@@ -199,8 +201,14 @@ take precedence via normal CSS cascade.  The relevant span classes are:
 | `.op` | Operators / punctuation (`.mxvm` only) |
 | `.id` | All other identifiers |
 
-See [docs/mxvm-html.html](docs/mxvm-html.html) for the full reference and a
-dark-theme CSS example.
+For example, use these rules in the stylesheet passed to `-s` to highlight
+keywords and comments on a dark background.
+
+```css
+body, pre { background: #181a20; color: #e5e7eb; }
+.kw { color: #93c5fd; }
+.com { color: #86efac; }
+```
 
 ---
 
@@ -1361,6 +1369,19 @@ sets the library root, where `mxvmc` looks under `DIR/modules/<module>`.
 Use `--object-path DIR` to locate separately compiled MXVM objects, including
 Pascal units.
 
+## Pascal games with MXVK
+
+The examples under `examples/pascal/` include Asteroids 3D, Defender,
+Breakout 3D, Tetris 3D and Pong. Each game's README explains how to
+prepare its assets. For an example of separating simulation from rendering,
+compare `Pong/PongBoard.pas` with `Pong/PongView.pas`.
+
+The MasterX desktop runs the compiled `.mx` files with `mxvmc --run`.
+For WebGL 2, the @ref mxvk_gl_build "mxvk_gl build" runs `mxx -c`
+on the Pascal units and main program, translates the resulting `.mxvm`
+with `mxvmc --action translate --target generic`, and links the generated
+C files with the WebGL implementation of the MXVK calls using Emscripten.
+
 ## Generic C Backend {#codegen_generic_c}
 
 Select `--target generic` to emit portable C. The generator lowers MXVM
@@ -1379,6 +1400,20 @@ available, such as an x64 Native Tools Command Prompt. To build the generated C
 yourself, compile the emitted `.c` files together and link any runtime module
 libraries the program uses. The GCC compile command also links the math library
 with `-lm`. See @ref icode_gen_c.cpp for the implementation.
+
+## Direct LLVM backend {#codegen_llvm}
+
+`--target llvm` lowers the root program and imported MXVM objects directly
+to one textual LLVM module. Translation writes the IR to `-o` or the
+declared program name with a `.ll` extension. Compilation keeps the IR
+and invokes Clang to optimise and link it with the native runtime archives.
+Use `-o` to name the executable and `--opt-level 0|1|2|3|s|z` to select
+the Clang optimisation level. The default is `3`.
+
+Set `CLANG` to the compiler executable or put `clang` on PATH. On Windows
+the default ABI is MinGW x64. Use `--vc` for MSVC x64. For another 64-bit
+platform pass a Clang target triple with `--toolchain` and supply compatible
+libraries and a linker. See @ref icode_gen_llvm.cpp for the implementation.
 
 ## macOS ARM64 Backend {#codegen_macos_arm64}
 

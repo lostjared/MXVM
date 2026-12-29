@@ -8,6 +8,28 @@ add_test(NAME mxvm_icode_opt_tests COMMAND mxvm_icode_opt_tests)
 get_filename_component(MXVM_TEST_COMPILER_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
 
 if(NOT EMSCRIPTEN AND NOT CMAKE_CROSSCOMPILING)
+    find_program(MXVM_TEST_CLANG NAMES clang HINTS "${MXVM_TEST_COMPILER_DIR}")
+    add_test(NAME mxvm_llvm
+        COMMAND ${CMAKE_COMMAND}
+            "-DMXVMC=$<TARGET_FILE:mxvmc>"
+            "-DRUNTIME_DIR=$<TARGET_FILE_DIR:mxvm>"
+            "-DCLANG=${MXVM_TEST_CLANG}"
+            "-DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/llvm"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/llvm.cmake")
+    if(TARGET lsc2mxvm)
+        add_test(NAME mxvm_lsc_frontend
+            COMMAND ${CMAKE_COMMAND}
+                "-DLSC=$<TARGET_FILE:lsc2mxvm>"
+                "-DCSTD_RUNTIME=${CSTD_RUNTIME_LIBRARY}"
+                "-DMXVMC=$<TARGET_FILE:mxvmc>"
+                "-DRUNTIME_DIR=$<TARGET_FILE_DIR:mxvm>"
+                "-DEXAMPLE=${CMAKE_CURRENT_SOURCE_DIR}/../src/cfrontend/example.c"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/lsc"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/lsc.cmake")
+        set_tests_properties(mxvm_lsc_frontend PROPERTIES TIMEOUT 30)
+    endif()
+
     # Always inspect all three emitters. Link and execute where the native
     # toolchain accepts the target's assembly syntax and calling convention.
     set(register_host "")
@@ -67,6 +89,21 @@ if(NOT EMSCRIPTEN AND NOT CMAKE_CROSSCOMPILING)
         -DCHECK_ARITY=ON ${mxvm_string_export_check})
     if(TARGET mxvm_sdl)
         mxvm_add_ffi_test(native_ffi_sdl "SDL ok")
+    endif()
+    if(TARGET mxvm_gfx AND GFX_RUNTIME_LIBRARY)
+        mxvm_add_ffi_test(native_ffi_gfx "gfx ok"
+            "-DGFX_RUNTIME=${GFX_RUNTIME_LIBRARY}"
+            "-DGFX_IMAGE=${PROJECT_SOURCE_DIR}/mxvm_src/SDL/MasterPiece/icon.bmp")
+    endif()
+    if(TARGET mxvm_gfx)
+        if(TARGET lsc2mxvm)
+            set(gfx_frontend "-DLSC=$<TARGET_FILE:lsc2mxvm>")
+        endif()
+        add_test(NAME mxvm_gfx_frontends COMMAND ${CMAKE_COMMAND}
+            "-DMXX=$<TARGET_FILE:mxx>" "-DMXVMC=$<TARGET_FILE:mxvmc>"
+            ${gfx_frontend} "-DRUNTIME_DIR=$<TARGET_FILE_DIR:mxvm>"
+            "-DMODULE_DIR=${PROJECT_BINARY_DIR}" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/gfx_frontends"
+            "-DGFX_RUNTIME=${GFX_RUNTIME_LIBRARY}" -P "${CMAKE_CURRENT_SOURCE_DIR}/gfx.cmake")
     endif()
     if(TARGET mxvm_mxvk)
         add_library(mxvm_ffi_mxvk_stub SHARED fixtures/native_ffi_mxvk.c)

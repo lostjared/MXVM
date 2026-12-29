@@ -2,9 +2,10 @@
 
 **MXVM** is a custom virtual machine and compiler suite written in modern C++20.
 It provides a RISC-style bytecode language with an interpreter, a Pascal-subset
-compiler frontend, and native x86-64 code generators targeting Linux (System V ABI),
+compiler frontend, an optional [ls-C frontend](#ls-c-frontend), and native x86-64 code generators targeting Linux (System V ABI),
 macOS (Darwin), and Windows (Win64), plus an experimental Darwin ARM64
-backend selected with `--target macos-arm`.
+backend selected with `--target macos-arm`. The experimental LLVM backend
+emits textual LLVM IR directly from MXVM instructions.
 
 > **Experimental / educational project -- not intended for production use.**
 
@@ -46,7 +47,7 @@ Use [mxvk_gl](modules/mxvk_gl/README.md) to link MXVK apps against WebGL 2
 and build the browser versions of Dark Side, Mutatris, and Space Rox.
 
 The native interpreter uses libffi for C calls in the `std`, `io`, `string`,
-`sdl`, and `mxvk` modules. Existing module declarations, bytecode, and native
+`sdl`, `gfx`, `lsc`, and `mxvk` modules. Existing module declarations, bytecode, and native
 C entry points use the same interfaces. Modules built with the earlier MXVM
 callback interface still load through that interface.
 
@@ -65,6 +66,157 @@ Release builds use MSVC `/O2` or GCC/Clang `-O3`. Unix GCC/Clang builds
 additionally use link-time optimization through CMake IPO; Windows MinGW
 keeps IPO disabled because it conflicts with MXVM's export-all-symbols DLL
 linking. Debug builds retain normal debug settings.
+
+### ls-C frontend
+
+`lsc2mxvm` parses and validates one ls-C translation unit with the installed
+MXParser SDK and emits textual MXVM IR. The generated program runs independently
+of MXParser. No ls-C interpreter or native module is loaded during conversion.
+
+The IR follows the `mxx` conventions for `call`, `FUNC_` and `PROC_` routines,
+loop labels and string constants. Initialized scalars with no address taken
+can use named MXVM variables. The frontend reuses scratch slots between
+statements and saves live routine storage for recursion. Simple literal
+prints and bounded integer loops can run entirely as MXVM instructions.
+Arrays, addressable objects, dynamic formats and potentially overflowing
+integer operations use checked helpers with a shared `LSC_CHECK` routine.
+Rebuild the `lsc` runtime with the frontend for the bulk literal helpers.
+
+Native MXVM builds accept three values for `WITH_LSC`.
+
+- `AUTO` (default) builds `lsc2mxvm` when CMake finds MXParser and MXLex and
+  skips it otherwise.
+- `ON` requires both packages and fails configuration if either is missing.
+- `OFF` skips the frontend and its package search.
+
+CMake searches its regular package locations first. It also checks for an
+SDK in a sibling `MXParser` directory beside MasterX_System or MXVM, under
+`build_release/install`, `build/install`, `install`, or the directory itself.
+The sibling must contain installed CMake packages. For another location,
+set `CMAKE_PREFIX_PATH` to the SDK prefix. To switch a previously configured
+build back to automatic detection, pass `-DWITH_LSC=AUTO`.
+
+The SDK exports a C++23 compiler requirement for this target. The
+rest of MXVM keeps its C++20 setting. Use the same toolchain and architecture
+as the installed SDK. Retain the vcpkg toolchain argument on Windows.
+
+From the repository root, with the installed tools on your PATH after installation,
+the following commands build and run the [example](src/cfrontend/example.c).
+
+```sh
+cmake -S compiler/MXVM -B build/mxvm -DWITH_LSC=ON -DCMAKE_PREFIX_PATH=/path/to/sdk
+cmake --build build/mxvm --config Release
+ctest --test-dir build/mxvm -C Release -R mxvm_lsc_frontend --output-on-failure
+cmake --install build/mxvm --config Release --prefix /path/to/install
+
+lsc2mxvm compiler/MXVM/src/cfrontend/example.c -o example.mxvm
+mxvmc example.mxvm
+mxvmc example.mxvm --action translate --target bytecode -o example.mx
+mxvmc --run example.mx
+mxvmc example.mxvm --action compile --target generic
+```
+
+The example prints `total=26, average=13.0`. Omit `-o` to write a sibling
+`.mxvm` file or use `-o -` for standard output. The program identifier uses
+the source stem prefixed with `lsc_` so the default generic C output
+(`lsc_example.c`) stays separate from the ls-C input. The usual `mxvmc` targets
+and options apply, including `--vc` for generic compilation with MSVC.
+
+Pass `-` as the input filename to read one translation unit from standard
+input. Output then defaults to standard output. This mode still requires a
+complete program. Use `int main(void)`, `void main(void)` or
+`int main(int argc, char **argv)`. An integer result becomes the MXVM
+exit status. With the two-parameter form, `argv[0]` is the MXVM launcher or
+compiled executable name and `argv[argc]` is null. Pass arguments after `--`.
+
+#### Using the same modules as mxx
+
+The [modules example](src/cfrontend/modules.c) uses `std` and `string`.
+These commands print `hello has 5 bytes, sqrt(81) = 9.0`.
+
+```sh
+lsc2mxvm compiler/MXVM/src/cfrontend/modules.c -o modules.mxvm
+mxvmc modules.mxvm -- hello
+```
+
+Start a source file with one or more `using` declarations, such as
+`using std;` and `using string;`. Alternatively, supply `--module std --module string`
+after the input filename or declare individual typed function prototypes.
+Only modules used by generated calls appear in the IR. The frontend uses
+the same native symbols and module files as Pascal.
+
+| Module | Examples and conventions |
+| --- | --- |
+| `std` | `sqrt`, `pow`, `sin`, `rand`, `toupper`, `atoi`, `argc`, `argv` |
+| `string` | `strlen`, `strcmp`, `strfind`, `pos`, `strtoint`, `inttostr`, `realtostr`, `copy`, `insert`, `delete` |
+| `io` | `seed_random`, `rand_number`, `fopen`, `fputs`, `fsize`, `fseek`, `feof`, `fclose`. Store file IDs in `unsigned long long`. An open failure returns zero. |
+| [`cstd`](#ls-c-standard-library) | ls-C file and console I/O, formatted strings, memory, math, character classification, regular expressions, directory listings and time. |
+| `sdl` | Use the Pascal prefix, for example `sdl_init`, `sdl_create_window`, `sdl_poll_event`, `sdl_quit`. Execution requires `WITH_SDL=ON`. |
+| [`gfx`](#ls-c-graphics-module) | Use `using graphics;` or `using gfx;` for the ls-C `gfx_*` API. Execution requires the installed `ls-graphics` library. |
+| `mxvk` | Use `mxvk_open_window`, `mxvk_present`, `mxvk_close` and the other compatible MXVM exports. `mxvk_open` selects a window with vsync. Execution requires `WITH_MXVK=ON` and the MXVK runtime. |
+
+The option `--imports path/to/declarations.ls-h` reads typedefs and `__import__`
+prototypes from an existing MXParser header. Conversion does not load
+arbitrary shared libraries. Calls must resolve to an ls-C definition or
+a compatible [MXVM binding](src/cfrontend/imports.cpp). Other variadic imports,
+native output buffers and raw host pointers are unsupported.
+
+#### ls-C standard library
+
+Use `using cstd;`, pass `--module cstd`, or load the SDK's `cstd.ls-h` with
+`--imports`. The [scores example](src/cfrontend/scores.c) writes `scores.txt`
+in the working directory, reads it back with `cstd_fgets` and parses the
+record with `cstd_sscanf`. From the MXVM source directory, run
+
+```sh
+lsc2mxvm src/cfrontend/scores.c -o scores.mxvm
+mxvmc scores.mxvm --action translate --target bytecode -o scores.mx
+mxvmc --run scores.mx
+```
+
+The frontend reuses MXVM's standard math and string operations. The `lsc`
+runtime checks virtual pointers, file IDs, `stdin`, `stdout`, `stderr` and
+formatted arguments. Scanning supports integer and floating conversions,
+field widths, assignment suppression, `%s`, `%c`, scansets and `%n`.
+Use byte arrays for block I/O and release `cstd_readfile` results with
+`cstd_free`. Close files, regex captures and directory listings with
+`cstd_fclose`, `cstd_regex_close` and `cstd_dir_close`.
+
+The [`cstd` module](modules/cstd/api.def) loads the installed SDK for
+additional math, character, string, regex, directory, console and time calls.
+Programs that use these calls need `cstd.dll`, `libcstd.so` or `libcstd.dylib`
+and its dependencies at runtime. CMake searches the SDK installation and
+accepts `-DCSTD_RUNTIME_LIBRARY=/path/to/library`. Set `MXVM_CSTD_LIBRARY`
+to an absolute library path to override discovery at runtime. The compiler
+can emit IR without loading that library.
+
+`cstd_eval` needs a live interpreter and cannot be compiled to MXVM.
+
+#### Runtime and limits
+
+Enabling the frontend also builds and installs the `lsc` module. Keep it with
+the other MXVM modules when deploying IR or bytecode. Native compilation links
+the static module and the C++ runtime. On Windows use the installed MSVC
+libraries with `--action compile --target generic --vc`. The GNU Windows
+assembly toolchain requires matching MinGW static archives for all used modules.
+
+The frontend supports typed functions and recursion, declarations, typedefs,
+enums, arrays, structs, pointers, scalar expressions, loops, switch fall-through
+and conditional expressions. The runtime checks object bounds, lifetimes,
+uninitialized reads, signed arithmetic and shift counts. Unsigned division and
+remainder support the full 64-bit range. `float` rounds to binary32 and
+`double` and `long double` use binary64.
+
+- `printf` and `lsprintf` accept literal and runtime formats, dynamic width and
+  precision, numeric conversions, `%c`, `%s`, virtual addresses with `%p`,
+  checked count writes with `%n`, and `%%`. A formatting error exits with
+  status 1. Each formatted result is limited to one MiB.
+- The runtime allows one MiB of live logical object storage and 4096 saved
+  recursive temporaries. Storage is typed. Byte-level type punning is unsupported.
+  `using std;` provides `malloc`, `calloc` and `free`. Zero-sized and over-limit
+  heap requests return null. Native string results are copied into the ls-C heap.
+  Free these copies when finished. The runtime releases outstanding storage and
+  closes open streams when the program exits.
 
 ### Loading the MSVC tools on Windows
 
@@ -102,6 +254,8 @@ use the PowerShell script when working from PowerShell.
 | **Compile -> Assembly** | `mxvmc program.mxvm --path /usr/local/lib --action translate` |
 | **Compile -> macOS ARM64 Assembly** | `mxvmc program.mxvm --path /usr/local/lib --action translate --target macos-arm` |
 | **Translate -> portable C** | `mxvmc program.mxvm --action translate --target generic -o program.c` |
+| **Translate -> LLVM IR** | `mxvmc program.mxvm --action translate --target llvm -o program.ll` |
+| **Compile via LLVM** | `mxvmc program.mxvm --action compile --target llvm` |
 | **Compile -> portable C executable** | `mxvmc program.mxvm --action compile --target generic` |
 | **Compile portable C with MSVC** | `mxvmc program.mxvm --action compile --target generic --vc` |
 | **Compile portable C with a toolchain** | `mxvmc program.mxvm --action compile --target generic --toolchain x86_64-w64-mingw32` |
@@ -114,6 +268,34 @@ The generated C uses the bundled modules' native prototypes and standard C
 headers. Third-party MXVM module declarations contain symbol names only.
 The generic C backend reports an error when a call requires a C signature
 it cannot resolve.
+
+### Direct LLVM backend
+
+```sh
+mxvmc program.mxvm --action translate --target llvm -o program.ll
+mxvmc program.mxvm --action compile --target llvm
+mxvmc program.mxvm --action compile --target llvm --opt-level 2 -o demo
+```
+
+Translation needs only MXVM. It emits one LLVM module containing the program
+and its MXVM objects, with typed instructions, basic blocks, function calls
+and declarations for native imports. Compilation keeps `<program-name>.ll`
+in the working directory and runs Clang on that IR. The executable defaults
+to the declared program name, with `.exe` on Windows. For compilation, `-o`
+names the executable. The saved IR is the input to optimization. Clang uses
+`-O3` by default. Set `--opt-level` to `0`, `1`, `2`, `3`, `s` or `z`.
+
+Use a Clang with opaque pointer support on PATH or set `CLANG` to its
+executable path. On Windows, run `init-mx.ps1` to select MSYS2 UCRT64 and
+the MinGW static archives. For MSVC libraries use `--vc` in an x64 Visual
+Studio developer shell with Clang available. Rebuild older GCC release
+module archives if they contain only GCC LTO data.
+
+With LLVM, `--toolchain` accepts a 64-bit Clang target triple such as
+`aarch64-unknown-linux-gnu`. Cross-linking requires a matching linker,
+target libraries and MXVM archives selected with `--path`. The backend
+supports the built-in native signatures and reports unknown imports.
+It uses 64-bit pointers and a checked stack of 65,536 VM slots.
 
 MXVK support is optional. CMake enables `WITH_MXVK` automatically when an
 `ls-mxvk` runtime is found; otherwise it is disabled. Override detection with
@@ -145,6 +327,47 @@ installed example directory.
 
 When MXVK is enabled, Linux and macOS installs include the Darkside Pascal
 demo assets under `examples/mxvk/data`.
+
+### ls-C graphics module
+
+The `gfx` module exposes all 26 [ls-C graphics functions](modules/gfx/api.def)
+to MXVM IR, bytecode, Pascal and ls-C. It uses the existing `ls-graphics`
+runtime for the window, persistent canvas, images, events and timing. It can
+run independently of the MXVM `sdl` module and the MXParser compiler SDK.
+
+Native builds enable the bridge by default. Pass `-DWITH_GFX=OFF` to omit
+it. To build the external runtime, configure MXParser with
+`-DWITH_SDL3_DEMO=ON` and install it with its SDL3 dependencies.
+Use `-DCMAKE_PREFIX_PATH=/path/to/sdk` or
+`-DGFX_RUNTIME_LIBRARY=/full/path/to/library` when configuring MXVM.
+To select the runtime at launch set `MXVM_GFX_LIBRARY` to the full path
+of `ls-graphics.dll`, `libls-graphics.so` or `libls-graphics.dylib`.
+An explicit override takes precedence over automatic discovery.
+
+Run the [ls-C example](examples/gfx/demo.c) from the repository root with
+the installed tools on your PATH. Press Escape to exit or let the animation
+finish. Passing a program argument renders just one frame.
+
+```sh
+lsc2mxvm compiler/MXVM/examples/gfx/demo.c -o demo.mxvm
+mxvmc demo.mxvm
+mxvmc demo.mxvm --action translate --target bytecode -o demo.mx
+mxvmc --run demo.mx -- smoke
+```
+
+In ls-C, use `using graphics;`, `using gfx;` or the corresponding
+`--module` option. Pascal recognizes `gfx_*` calls directly. In handwritten
+IR, add `section module { gfx }` and call the same names, for example
+`invoke gfx_open, title, 640, 400` followed by `return status`.
+See the [IR test](tests/fixtures/native_ffi_gfx.mxvm) for a complete sequence.
+
+- Check `gfx_open` for success before drawing. Use `gfx_present` to display
+  the canvas and `gfx_close` when finished.
+- `gfx_poll` returns -1 on error, 0 when idle, 1 for quit, 2 and 3 for key
+  down and up, 4 for mouse motion, and 5 and 6 for mouse button down and up.
+- `gfx_image_load` returns a positive image ID or zero on failure. Release
+  each ID with `gfx_image_free`. Image paths are relative to the program's
+  working directory. BMP requires SDL 3.2 or newer and PNG requires SDL 3.4.
 
 ### MXVK compatibility module
 
@@ -318,6 +541,7 @@ External functions are called with `invoke` (bytecode) or normal call syntax (Pa
 | **io** | File I/O, RNG | `fopen`, `fclose`, `fread`, `fwrite`, `fseek`, `fprintf`, `feof`, `fgets`, `fputs`, `rand_number`, `seed_random` |
 | **std** | Math, memory, system | `abs`, `sqrt`, `sin`, `cos`, `pow`, `malloc`, `free`, `memcpy`, `atoi`, `system`, `argc`, `argv` |
 | **string** | String manipulation | `strlen`, `strcmp`, `strncpy`, `strncat`, `snprintf`, `strfind`, `substr` |
+| **cstd** | ls-C SDK bridge | `cstd_time`, `cstd_clock_seconds`, `cstd_regex_match`, `cstd_dir_open`, `cstd_strtoll` |
 | **sdl** | SDL3/SDL3_ttf graphics | Window, renderer, textures, events, audio, text rendering |
 
 ---
